@@ -6,7 +6,13 @@ from sqlalchemy.orm import Session, selectinload
 from app.audit import AuditContext
 from app.exceptions import BadRequestError, ConflictError, ForbiddenError, NotFoundError
 from app.models import AdminUser, Permission, Role, admin_user_roles
-from app.rbac import DEFAULT_ROLE_PERMISSIONS, PERMISSIONS, is_super_admin_role
+from app.rbac import (
+    DEFAULT_ROLE_PERMISSIONS,
+    DEMO_ROLE_NAME,
+    DEMO_ROLE_PERMISSIONS,
+    PERMISSIONS,
+    is_super_admin_role,
+)
 from app.schemas import RoleCreate, RoleUpdate
 from app.services.audit_logs import append_business_log
 
@@ -39,6 +45,34 @@ def seed_rbac(db: Session) -> None:
     for role_name, codes in DEFAULT_ROLE_PERMISSIONS.items():
         roles[role_name].permissions = [permissions[code] for code in sorted(codes)]
     db.flush()
+
+
+def seed_demo_role(db: Session) -> Role:
+    """Create or refresh the fixed, least-privilege role used by the public demo."""
+    seed_rbac(db)
+    permissions = {
+        permission.code: permission
+        for permission in db.scalars(
+            select(Permission).where(Permission.code.in_(DEMO_ROLE_PERMISSIONS))
+        )
+    }
+    if permissions.keys() != DEMO_ROLE_PERMISSIONS:
+        raise RuntimeError("The demo role references an unseeded permission.")
+
+    role = db.scalar(select(Role).where(Role.name == DEMO_ROLE_NAME))
+    if role is None:
+        role = Role(
+            name=DEMO_ROLE_NAME,
+            description="Restricted role for the shared synthetic-data demo environment.",
+            is_system=True,
+        )
+        db.add(role)
+        db.flush()
+    role.is_system = True
+    role.description = "Restricted role for the shared synthetic-data demo environment."
+    role.permissions = [permissions[code] for code in sorted(DEMO_ROLE_PERMISSIONS)]
+    db.flush()
+    return role
 
 
 def list_roles(db: Session) -> list[Role]:

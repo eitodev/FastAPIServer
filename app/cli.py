@@ -5,12 +5,14 @@ from pydantic import EmailStr, TypeAdapter
 from sqlalchemy import select
 
 from app.audit import AuditContext
+from app.config import settings
 from app.database import SessionLocal
+from app.demo import reset_demo_data, seed_demo_environment
 from app.exceptions import ConflictError, NotFoundError
 from app.models import AdminUser
 from app.security import hash_password
 from app.services.audit_logs import append_business_log
-from app.services.rbac import bootstrap_super_admin, seed_rbac
+from app.services.rbac import bootstrap_super_admin, seed_demo_role, seed_rbac
 
 
 def _prompt_password() -> str:
@@ -74,6 +76,59 @@ def seed_rbac_data() -> None:
     print("RBAC permissions and default roles are ready.")
 
 
+def _require_demo_mode() -> None:
+    if settings.app_env.casefold() != "demo" or not settings.demo_mode:
+        raise ValueError("This command is only permitted in the dedicated DEMO_MODE environment.")
+
+
+def seed_demo_data() -> None:
+    _require_demo_mode()
+    with SessionLocal.begin() as db:
+        seed_demo_environment(db)
+    print("Demo permissions, role, item catalog, and currency catalog are ready.")
+
+
+def create_demo_admin() -> None:
+    _require_demo_mode()
+    username = input("Demo admin username: ").strip()
+    email = str(TypeAdapter(EmailStr).validate_python(input("Demo admin email: ").strip()))
+    password = _prompt_password()
+    if not username or len(username) > 100:
+        raise ValueError("Username must contain 1 to 100 characters.")
+
+    with SessionLocal.begin() as db:
+        demo_role = seed_demo_role(db)
+        if db.scalar(select(AdminUser).where(AdminUser.username == username)):
+            raise ValueError("Username already exists.")
+        if db.scalar(select(AdminUser).where(AdminUser.email == email)):
+            raise ValueError("Email already exists.")
+        admin = AdminUser(
+            username=username,
+            email=email,
+            hashed_password=hash_password(password),
+        )
+        admin.roles.append(demo_role)
+        db.add(admin)
+        db.flush()
+        append_business_log(
+            db,
+            context=AuditContext(actor_type="system"),
+            action="admin.demo.create",
+            resource_type="admin_user",
+            resource_id=admin.id,
+            old_values=None,
+            new_values={"username": username, "email": email, "roles": [demo_role.name]},
+        )
+    print(f"Demo admin '{username}' created with the restricted Demo Operator role.")
+
+
+def reset_demo() -> None:
+    _require_demo_mode()
+    with SessionLocal.begin() as db:
+        reset_demo_data(db)
+    print("Demo player data, balances, transaction history, and audit history were reset.")
+
+
 def bootstrap_super_admin_user(username: str) -> None:
     with SessionLocal.begin() as db:
         bootstrap_super_admin(db, username)
@@ -91,6 +146,17 @@ def main() -> None:
     commands.add_parser(
         "seed-rbac", help="Create or safely refresh RBAC permissions and default roles"
     )
+    commands.add_parser("seed-demo", help="Seed the restricted demo role and synthetic catalogs")
+    commands.add_parser("create-demo-admin", help="Create a password-protected Demo Operator")
+    reset_demo_parser = commands.add_parser(
+        "reset-demo-data", help="Replace all player, asset, transaction, and audit demo data"
+    )
+    reset_demo_parser.add_argument(
+        "--confirm-demo-reset",
+        action="store_true",
+        required=True,
+        help="Confirm that the dedicated demo database should be reset.",
+    )
     bootstrap = commands.add_parser(
         "bootstrap-super-admin", help="Grant the initial Super Admin role to one existing admin"
     )
@@ -103,6 +169,12 @@ def main() -> None:
             set_admin_password(args.username)
         elif args.command == "seed-rbac":
             seed_rbac_data()
+        elif args.command == "seed-demo":
+            seed_demo_data()
+        elif args.command == "create-demo-admin":
+            create_demo_admin()
+        elif args.command == "reset-demo-data":
+            reset_demo()
         else:
             bootstrap_super_admin_user(args.username)
     except ValueError as exc:

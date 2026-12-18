@@ -8,6 +8,7 @@ class Settings(BaseSettings):
     access_token_expire_minutes: int = 30
     app_env: str = "production"
     synthetic_data_enabled: bool = False
+    demo_mode: bool = False
 
     @field_validator("app_env")
     @classmethod

@@ -1,100 +1,115 @@
-# 前端 API 整合契約
+# 前端 Phase 0：API 與展示環境契約
 
-本文件整理管理後台前端與目前 FastAPI 的登入、權限、錯誤及玩家資產操作方式。
+本文件根據目前 FastAPI Router、Pydantic Schema、RBAC Seed 與 Docker Compose 設定整理。API 前綴為 `/api/v1`，ID 使用 UUID。
 
-## API 位址
+## 1. 本機與正式環境 API 位址
 
-- 本機開發 API：`http://localhost:8000/api/v1`
-- Swagger UI：`http://localhost:8000/docs`
-- 健康檢查：`GET http://localhost:8000/health`
+| 用途 | 位址 |
+| --- | --- |
+| 本機 API | `http://localhost:8000/api/v1` |
+| Swagger UI | `http://localhost:8000/docs` |
+| Health check | `GET http://localhost:8000/health` |
 
-前端開發伺服器建議使用 `/api` proxy 轉送到 API，避免將環境網址散落在頁面程式碼中。正式環境應由 HTTPS 網域或反向代理提供 API。
+前端本機開發應透過 Vite `/api` proxy 呼叫 API。正式環境建議讓前端和 API 使用同一 HTTPS 網域及反向代理路徑，避免不必要的跨網域設定。若採不同網域，後端必須設定明確的 CORS allowlist；目前程式沒有 CORS middleware。
 
-## 登入及登入者資訊
+## 2. 登入與目前管理員
 
 ### 登入
 
 `POST /auth/login`
 
-Request：
+Request 欄位：`username`（1–100 字元）、`password`（1–128 字元）。成功回傳 `access_token` 與 `token_type: bearer`；帳號不存在和密碼錯誤都回 `401` 並使用相同訊息。
 
-```json
-{
-  "username": "demo-operator",
-  "password": "由展示環境提供的密碼"
-}
-```
+目前 Access Token 預設有效 30 分鐘，可由 `ACCESS_TOKEN_EXPIRE_MINUTES` 設定，範圍為 1–1440 分鐘。沒有 Refresh Token。第一版前端在記憶體保存 Token，重新整理頁面後重新登入；不將 Token 放進 URL、日誌或錯誤訊息。
 
-成功時回傳：
-
-```json
-{
-  "access_token": "...",
-  "token_type": "bearer"
-}
-```
-
-目前沒有 Refresh Token。前端應在記憶體保存 Access Token，呼叫受保護 API 時加入：
+所有需要登入的 API 加上：
 
 ```http
 Authorization: Bearer <access_token>
 ```
 
-頁面重新整理後需重新登入。不要把 Token 放進 URL、錯誤訊息或一般日誌。
+### 目前管理員
 
-### 取得目前管理員及權限
+`GET /auth/me`（需登入）
 
-`GET /auth/me`
+回傳 `id`、`username`、`email` 與 `permission_codes: string[]`。Permission Codes 是從資料庫即時合併該管理員所有角色權限，前端可用於選單及按鈕顯示。伺服器仍會在每個受保護 API 再次檢查權限。
 
-需帶 Bearer Token。回傳登入管理員的公開資料及所有角色合併後的有效權限：
+注意：`/auth/me` 已加入目前程式碼，但 Docker Engine 目前未啟動，尚未從執行中的 OpenAPI 文件確認部署版本包含此路由。前端開發前應啟動／重建 API，並從 `/openapi.json` 確認規格。
 
-```json
-{
-  "id": "管理員 UUID",
-  "username": "demo-operator",
-  "email": "operator@example.com",
-  "permission_codes": ["player:read", "inventory:read"]
-}
-```
+## 3. Endpoint 與頁面對照
 
-前端可用 `permission_codes` 顯示或停用對應選單、按鈕。這只影響操作體驗；每個 API 的實際授權仍由伺服器 RBAC 執行。無權限請求會回傳 `403`。
+| 頁面／功能 | Endpoint | Permission |
+| --- | --- | --- |
+| 玩家列表／詳情 | `GET /players`、`GET /players/{player_id}` | `player:read` |
+| 建立玩家 | `POST /players` | `player:create` |
+| 刪除玩家 | `DELETE /players/{player_id}` | `player:delete` |
+| 停權／解除停權 | `POST /players/{player_id}/ban`、`POST /players/{player_id}/unban` | `player:ban`、`player:unban` |
+| 玩家背包／歷史 | `GET /players/{player_id}/inventory`、`GET /players/{player_id}/inventory/history`、`GET /players/{player_id}/inventory/items/{item_id}` | `inventory:read` |
+| 道具發放／扣除／調整 | 對應背包 `.../items/{item_id}/grant`、`remove`、`adjust` | `inventory:grant`、`inventory:remove`、`inventory:adjust` |
+| 玩家貨幣餘額 | `GET /players/{player_id}/currencies`、`GET /players/{player_id}/currencies/{currency_id}` | `player_currency:read` |
+| 玩家貨幣異動 | 對應貨幣 `.../grant`、`consume`、`adjust` | `player_currency:grant`、`player_currency:consume`、`player_currency:adjust` |
+| 玩家貨幣歷史 | `GET /players/{player_id}/currency-transactions` | `currency_transaction:read` |
+| Item Catalog | `/items` CRUD | `item:read/create/update/delete` 各自對應讀寫操作 |
+| Currency Catalog | `/currencies` CRUD | `currency:read/create/update/delete` 各自對應讀寫操作 |
+| 管理員 | `/admin-users` CRUD | `admin:read/create/update/delete` 各自對應讀寫操作 |
+| 管理員角色 | `/admin-users/{user_id}/roles`、`.../{role_id}` | 查詢 `admin:read`；指派／移除 `admin:roles:assign` |
+| Role 與 Permission | `/roles` CRUD、`/roles/{role_id}/permissions`、`GET /permissions` | `role:read/create/update/delete`、`permission:read` |
+| Audit Log | `GET /audit-logs`、`GET /audit-logs/{log_id}` | `audit_log:read` |
+| Documents | `/documents` CRUD | `document:read/create/update/delete` 各自對應讀寫操作 |
 
-## 玩家資料
+更新玩家資料的 `PUT /players/{player_id}` 目前未註冊。玩家 nickname、level 等遊戲內資料不應出現在管理介面的編輯表單。
 
-目前可查詢、建立、刪除、停權及解除停權玩家。`PUT /players/{player_id}` 尚未啟用，因此前端不要提供修改玩家 nickname、level 等遊戲內資料的表單。
+## 4. 查詢與表單規則
 
-## 道具及貨幣異動
+- 玩家列表支援 `page`（預設 1）、`page_size`（預設 20，最大 100）、`keyword`、`status`、`level`、`player_id`、`registered_after`、`registered_before`、`sort_by`（`created_at`、`updated_at`、`level`）及 `sort_order`（`asc`、`desc`）。分頁回應欄位為 `items`、`page`、`page_size`、`total`、`pages`。
+- 管理員列表支援相同的 page/page_size 分頁上限。背包列表支援 page/page_size、道具 keyword、`item_id`、`is_active`；背包及貨幣歷史支援日期區間與交易類型篩選。
+- Item、Currency Catalog 與 Role 列表目前是完整陣列，沒有分頁。Documents 列表也沒有分頁。
+- 玩家建立時 `player_code`、`nickname` 必填，`level` 預設 1 且不可小於 1，status 由伺服器預設。玩家 Email 若提供需符合 Email 格式。
+- Item code/name 必填；`max_stack` 預設 9999，不可堆疊物品必須使用 `max_stack=1`。
+- Currency code/name 必填。
+- 異動原因必填，長度 1–500，不能只有空白。Inventory grant/remove 數量為 1–10000；adjust 的 `quantity_delta` 不可為 0，範圍 -10000 至 10000。Currency grant/consume 金額為正整數；adjust 的 `amount_delta` 不可為 0。
 
-下列操作都要求客戶端提供 UUID `operation_id`：
+## 5. `operation_id` 與安全重試
 
-- Inventory grant / remove / adjust：`operation_id`、數量或數量差額、`reason`
-- Player currency grant / consume / adjust：`operation_id`、金額或金額差額、`reason`
+每一筆道具或貨幣異動在使用者確認時，由前端產生 UUID `operation_id`，並將 ID 與完整 Request Body 暫存為待完成操作。
 
-每次使用者確認一筆新操作時，前端先產生一個 UUID，並將 UUID 與完整 Request Body 一起保留到操作結果明確為止。
+- 成功回應包含交易紀錄及 `operation_id`。
+- 發生逾時／斷線且結果不明時，以相同管理員、相同 `operation_id`、相同玩家／資產、相同操作類型、數量／金額與原因重送。後端會回傳既有交易，不重複變更餘額。
+- 同一 ID 搭配不同內容或不同管理員會回 `409`。不要自動產生新 ID 重送；提示操作衝突並人工確認。
+- 確認交易完成後清除待完成操作；使用者開始另一筆異動時才產生新 UUID。
 
-- 收到成功回應：顯示伺服器回傳的交易紀錄及餘額資訊。
-- 發生逾時或連線中斷、無法判斷結果：以**完全相同的 operation_id 和 Request Body** 重送同一操作。服務會將相同操作識別為重試並回傳原交易，不會再次異動餘額。
-- 同一 `operation_id` 被用於不同內容：伺服器回 `409`。不要自動換一個新 ID 重送；先提示衝突並讓管理員確認交易歷史。
-- 使用者要開始另一筆操作時：產生全新的 `operation_id`。
+## 6. HTTP 錯誤處理
 
-不要在每次 HTTP 重試時重新產生 `operation_id`。這會讓伺服器把重送誤判為新交易。
+一般錯誤使用 JSON `{ "detail": "..." }`；Pydantic 驗證失敗的 `422` 使用 FastAPI 標準格式，`detail` 是含欄位位置與原因的陣列。`500` 回傳通用訊息，不應把伺服器內部細節顯示給訪客。
 
-## 錯誤回應
-
-一般錯誤使用 JSON 的 `detail` 欄位。前端應按 HTTP Status Code 呈現，不要依賴錯誤訊息字串判斷流程：
-
-| Status | 前端處理 |
+| Status | 前端行為 |
 | --- | --- |
-| `400` | 顯示業務規則錯誤，保留表單內容 |
-| `401` | 清除記憶體中的 Token，導回登入頁 |
-| `403` | 顯示權限不足，不清除登入狀態 |
-| `404` | 顯示資料不存在或已被移除 |
-| `409` | 顯示資料／操作衝突，避免自動重送新操作 |
-| `422` | 顯示欄位驗證錯誤；FastAPI 的 `detail` 是驗證錯誤陣列 |
-| `500` | 顯示通用錯誤及可重試提示，不顯示伺服器內部細節 |
+| `400` | 顯示業務規則錯誤並保留輸入 |
+| `401` | 清除記憶體 Token，導回登入頁 |
+| `403` | 顯示權限不足，保留登入狀態 |
+| `404` | 顯示資料不存在或已移除 |
+| `409` | 顯示唯一性／交易衝突，不自動以新 ID 重送 |
+| `422` | 對應欄位顯示驗證錯誤 |
+| `500` | 顯示通用伺服器錯誤與 Request ID，提供聯絡維護者的方式 |
+| 網路錯誤 | 顯示連線失敗；若為資產異動，保留原 operation_id 及 Request Body 供安全重試 |
 
-非 JSON 回應或網路錯誤也要有通用訊息；不得直接把未處理的例外堆疊顯示給訪客。
+API 回應會包含 `X-Request-ID`，錯誤回報可一併附上此值，但不可附上 Token 或密碼。
 
-## 公開展示環境
+## 7. 公開 Demo 帳號權限建議
 
-公開 Demo 應使用獨立資料庫與權限有限的展示管理員帳號，不提供註冊或 Super Admin 權限。資產異動操作需顯示目標玩家、道具／貨幣、數量及原因，並要求確認後才送出。展示資料應能定期重置。
+目前預設 Operator 角色只有 `player:read`、`player:update`，沒有背包或貨幣操作權限；由於玩家更新路由關閉，預設 Operator 不足以展示實際管理流程。
+
+建議另建獨立 `Demo Operator` 自訂角色，限制在專用 Demo 資料庫：
+
+- 允許：`player:read`、`player:ban`、`player:unban`、`inventory:read/grant/remove/adjust`、`player_currency:read/grant/consume/adjust`、`currency_transaction:read`、`item:read`、`currency:read`。
+- 不允許：管理員與角色管理、Permission 指派、目錄新增／修改／刪除、玩家刪除、Super Admin 權限。
+- 不授予共用訪客 `audit_log:read`：Audit Log 包含 IP 與 User-Agent，且查詢目前不是依訪客隔離。可在本機或以遮罩過的靜態範例展示稽核功能。
+
+Demo 資料必須與開發／正式資料分離，建立定期還原流程及頁面告知。登入頁公開前應加登入速率限制；公開服務應只提供 HTTPS，PostgreSQL 不可對公網開放。
+
+## 8. Phase 0 現況與待解決項目
+
+1. `/auth/me` 的程式碼已加入工作目錄；尚未在 Docker Engine 啟動後重建 API 並從 OpenAPI 確認執行版本。
+2. 本機 `compose.yaml` 對主機發佈 PostgreSQL `5432` 與 API `8000`，只適合本機開發。公開部署需另設 production/demo compose 或部署設定，移除 DB 公開埠並由 HTTPS Proxy 對外服務。
+3. 後端尚未設定 CORS，也未看到登入速率限制；若採同源反向代理可不必開放跨來源 CORS，但登入節流仍需在公開前補上。
+4. 本階段沒有修改後端功能。前端實作開始前，需啟動 Docker Desktop，重建 API，並檢查 `/openapi.json` 含 `GET /api/v1/auth/me`。公開部署細節留到 Phase 8。

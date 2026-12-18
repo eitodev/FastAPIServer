@@ -34,9 +34,15 @@ class GenerationReport:
     dry_run: bool = False
 
 
-def ensure_nonproduction_enabled(app_env: str, synthetic_data_enabled: bool) -> None:
-    if app_env.casefold() not in {"development", "test"}:
-        raise ValueError("Synthetic data generation is permitted only in development or test.")
+def ensure_nonproduction_enabled(
+    app_env: str, synthetic_data_enabled: bool, demo_mode: bool = False
+) -> None:
+    normalized_env = app_env.casefold()
+    demo_is_explicit = normalized_env == "demo" and demo_mode
+    if normalized_env not in {"development", "test"} and not demo_is_explicit:
+        raise ValueError(
+            "Synthetic data generation is permitted only in development, test, or explicit demo mode."
+        )
     if not synthetic_data_enabled:
         raise ValueError("Set SYNTHETIC_DATA_ENABLED=true to explicitly enable generation.")
 
@@ -104,7 +110,9 @@ def _player_profile(rng: random.Random, index: int, dataset_key: str, as_of: dat
             last_login_at = banned_at
 
     code = f"synthetic-{dataset_key}-{index:06d}"
-    email = f"{player_id.hex}@synthetic.example.test" if rng.random() < 0.75 else None
+    # EmailStr rejects special-use domains such as .test at response serialization time.
+    # example.com is reserved for documentation and passes the same email validation used by the API.
+    email = f"{player_id.hex}@example.com" if rng.random() < 0.75 else None
     nickname = f"{rng.choice(NICKNAME_PREFIXES)}{rng.choice(NICKNAME_SUFFIXES)}{index:04d}"
     level = rng.choices([1, 2, 3, 5, 10, 20, 35, 50], weights=[22, 18, 16, 15, 12, 8, 5, 4], k=1)[0]
     player = Player(
@@ -149,7 +157,9 @@ def generate_dataset(
     dry_run: bool = False,
 ) -> GenerationReport:
     """Stage one deterministic synthetic dataset in the caller's transaction."""
-    ensure_nonproduction_enabled(settings.app_env, settings.synthetic_data_enabled)
+    ensure_nonproduction_enabled(
+        settings.app_env, settings.synthetic_data_enabled, settings.demo_mode
+    )
     dataset_key = validate_dataset_key(dataset_key)
     as_of = _aware_utc(as_of)
     if not 1 <= players_count <= MAX_PLAYERS_PER_RUN:

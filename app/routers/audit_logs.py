@@ -3,6 +3,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query
 
+from app.config import settings
 from app.database import DbSession
 from app.dependencies import require_permission
 from app.exceptions import BadRequestError
@@ -10,6 +11,13 @@ from app.schemas import AuditLogResponse, AwareDatetime, ErrorResponse, PageResp
 from app.services import audit_logs
 
 router = APIRouter(prefix="/audit-logs", tags=["audit-logs"])
+
+
+def _audit_response(log) -> AuditLogResponse:
+    response = AuditLogResponse.model_validate(log)
+    if settings.demo_mode:
+        return response.model_copy(update={"ip_address": None, "user_agent": None})
+    return response
 
 
 @router.get(
@@ -44,7 +52,7 @@ def list_audit_logs(
         created_before=created_before,
     )
     return PageResponse[AuditLogResponse](
-        items=rows,
+        items=[_audit_response(row) for row in rows],
         page=page,
         page_size=page_size,
         total=total,
@@ -59,4 +67,4 @@ def list_audit_logs(
     dependencies=[Depends(require_permission("audit_log:read"))],
 )
 def get_audit_log(log_id: UUID, db: DbSession):
-    return audit_logs.get_audit_log(db, log_id)
+    return _audit_response(audit_logs.get_audit_log(db, log_id))

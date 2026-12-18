@@ -57,7 +57,9 @@ def main(argv: list[str] | None = None) -> None:
 
     try:
         # This check deliberately precedes any database connection or query.
-        ensure_nonproduction_enabled(settings.app_env, settings.synthetic_data_enabled)
+        ensure_nonproduction_enabled(
+            settings.app_env, settings.synthetic_data_enabled, settings.demo_mode
+        )
         with SessionLocal.begin() as db:
             report = generate_dataset(
                 db,

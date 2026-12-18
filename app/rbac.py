@@ -59,6 +59,25 @@ DEFAULT_ROLE_PERMISSIONS: dict[str, set[str]] = {
     "Viewer": {"player:read"},
 }
 
+DEMO_ROLE_PERMISSIONS: set[str] = {
+    "player:read",
+    "player:ban",
+    "player:unban",
+    "item:read",
+    "currency:read",
+    "inventory:read",
+    "inventory:grant",
+    "inventory:remove",
+    "inventory:adjust",
+    "player_currency:read",
+    "player_currency:grant",
+    "player_currency:consume",
+    "player_currency:adjust",
+    "currency_transaction:read",
+    "audit_log:read",
+}
+DEMO_ROLE_NAME = "Demo Operator"
+
 SYSTEM_ROLE_NAMES = frozenset(DEFAULT_ROLE_PERMISSIONS)
 
 

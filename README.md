@@ -51,19 +51,23 @@ $username = Read-Host "剛建立的管理員 username"
 | --- | --- |
 | 文件（既有） | `POST/GET /documents`、`GET/PATCH/DELETE /documents/{id}` |
 | 管理員 | `POST/GET /admin-users`、`GET/PUT/DELETE /admin-users/{id}` |
-| 玩家 | `POST/GET /players`、`GET/PUT/DELETE /players/{id}` |
+| 玩家 | `POST/GET /players`、`GET/DELETE /players/{id}`、`POST /players/{id}/ban|unban` |
 | 角色 | `GET/POST /roles`、`GET/PUT/DELETE /roles/{id}`、`GET/PUT /roles/{id}/permissions` |
 | 權限目錄 | `GET /permissions` |
 | 管理員角色 | `GET /admin-users/{id}/roles`、`POST/DELETE /admin-users/{id}/roles/{role_id}` |
 | 驗證 | `POST /auth/login` |
 
-管理員與玩家列表皆回傳 `items/page/page_size/total/pages`。玩家列表可用 `page`、`page_size`（最大 100）、`keyword`、`status`、`level`、`sort_by=created_at|level`、`sort_order=asc|desc`。
+管理員與玩家列表皆回傳 `items/page/page_size/total/pages`。玩家列表可用 `page`、`page_size`（最大 100）、`keyword`、`status`、`level`、`sort_by=created_at|updated_at|level`、`sort_order=asc|desc`。玩家資料更新 API 目前刻意未啟用。
 
 狀態碼：新增 201、查詢/更新 200、刪除 204、無效更新/資源不存在/重複唯一欄位分別為 400/404/409、Schema 驗證失敗 422；資料庫錯誤回傳不含內部細節的 500。
 
-除 `/api/v1/auth/login` 和 `/health` 外，API 都需要 `Authorization: Bearer <access_token>`。登入採 JSON `{ "username": "...", "password": "..." }`，Access Token 預設 30 分鐘。管理員密碼最少 12 字元，由 Argon2 雜湊後儲存；AdminUser API 可建立管理員或更新密碼，但不會回傳雜湊欄位。沒有公開註冊 API。
+除 `/api/v1/auth/login` 和 `/health` 外，API 都需要 `Authorization: Bearer <access_token>`。`GET /api/v1/auth/me` 回傳目前管理員與有效 Permission Codes。登入採 JSON `{ "username": "...", "password": "..." }`，Access Token 預設 30 分鐘。管理員密碼最少 12 字元，由 Argon2 雜湊後儲存；AdminUser API 可建立管理員或更新密碼，但不會回傳雜湊欄位。沒有公開註冊 API。
 
 通過登入後仍需符合端點所需 Permission，否則回 403。Super Admin、Operator、Viewer 為不可透過 API 變更的系統角色；Super Admin 初始化只透過 CLI，管理員不能修改自己的角色或自己所屬自訂角色的權限。詳見下方 RBAC 初始化指令。
+
+### 公開作品集 Demo
+
+公開展示使用獨立 PostgreSQL Volume 與受限的 Demo Operator，不連接開發資料庫。訪客共用合成玩家資料；Demo Audit Log 隱藏 IP 與 User-Agent，且會定期重置。建立、部署與重置步驟請見[公開作品集 Demo 環境](DEMO_DEPLOYMENT.zh-TW.md)。
 
 ### 建立或重設管理員密碼
 
@@ -176,7 +180,7 @@ JWT 是短效、無 refresh token 的 Bearer Access Token；目前沒有登入�
 ## Phase 3E：Synthetic Game Data
 
 - 透過私有 CLI `python -m app.synthetic_data.cli` 生成，不新增公開 API。只使用既有 active Item/Currency Definitions，不建立或修改 Catalog。
-- 執行前必須在本機 `.env` 明確設定 `APP_ENV=development` 或 `test`，並設 `SYNTHETIC_DATA_ENABLED=true`；預設環境為 production 且功能關閉。Production/其他環境會在連接資料庫前拒絕執行。
+- 執行前必須設定 `APP_ENV=development` 或 `test`，並設 `SYNTHETIC_DATA_ENABLED=true`；專用展示環境可用 `APP_ENV=demo`、`DEMO_MODE=true` 明確啟用。預設環境為 production 且功能關閉。Production/其他環境會在連接資料庫前拒絕執行。
 - 在專案 `.venv` 執行範例：`python -m app.synthetic_data.cli --players 100 --seed 42 --dataset-key demo-2026-01 --as-of 2026-12-15T00:00:00Z --dry-run`。確認後移除 `--dry-run` 寫入。固定 `seed`、`dataset-key`、`as-of` 可重現玩家、資產、交易 ID 與歷史時間。
 - 同一 dataset key 已存在時拒絕重跑；需用新 key 建立另一組資料。Inventory/Currency/Audit 歷史具 append-only 保護，因此不提供資料列清理或覆寫；要清除整組資料請使用專用、可丟棄的開發/測試資料庫並整體重建，不能在共用資料庫中繞過 Trigger。
 - 生成流程透過既有資產 Service 寫入資產、交易流水與 system Audit Log，並在一個 Database Transaction 一起提交；發生錯誤時整批 rollback。

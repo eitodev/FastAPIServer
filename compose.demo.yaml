@@ -1,0 +1,50 @@
+name: game-management-demo
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DEMO_POSTGRES_DB:?Copy .env.demo.example to .env.demo}
+      POSTGRES_USER: ${DEMO_POSTGRES_USER:?Set DEMO_POSTGRES_USER in .env.demo}
+      POSTGRES_PASSWORD: ${DEMO_POSTGRES_PASSWORD:?Set DEMO_POSTGRES_PASSWORD in .env.demo}
+    volumes:
+      - demo_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build: .
+    image: game-management-api:demo
+    restart: unless-stopped
+    env_file:
+      - .env.demo
+    environment:
+      DATABASE_URL: postgresql+psycopg://${DEMO_POSTGRES_USER:?Set DEMO_POSTGRES_USER in .env.demo}:${DEMO_POSTGRES_PASSWORD:?Set DEMO_POSTGRES_PASSWORD in .env.demo}@db:5432/${DEMO_POSTGRES_DB:?Set DEMO_POSTGRES_DB in .env.demo}
+      APP_ENV: demo
+      DEMO_MODE: "true"
+      SYNTHETIC_DATA_ENABLED: "true"
+    ports:
+      - "127.0.0.1:8001:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+volumes:
+  demo_postgres_data:
+    name: game-management-demo-postgres
