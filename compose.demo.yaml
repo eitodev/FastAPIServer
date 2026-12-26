@@ -8,6 +8,8 @@ services:
       POSTGRES_DB: ${DEMO_POSTGRES_DB:?Copy .env.demo.example to .env.demo}
       POSTGRES_USER: ${DEMO_POSTGRES_USER:?Set DEMO_POSTGRES_USER in .env.demo}
       POSTGRES_PASSWORD: ${DEMO_POSTGRES_PASSWORD:?Set DEMO_POSTGRES_PASSWORD in .env.demo}
+    ports:
+      - "5433:5432"
     volumes:
       - demo_postgres_data:/var/lib/postgresql/data
     healthcheck:
