@@ -51,23 +51,23 @@ $username = Read-Host "剛建立的管理員 username"
 | --- | --- |
 | 文件（既有） | `POST/GET /documents`、`GET/PATCH/DELETE /documents/{id}` |
 | 管理員 | `POST/GET /admin-users`、`GET/PUT/DELETE /admin-users/{id}` |
-| 玩家 | `POST/GET /players`、`GET/DELETE /players/{id}`、`POST /players/{id}/ban|unban` |
+| 玩家 | `POST/GET /players`、`GET/PUT/DELETE /players/{id}`、`POST /players/{id}/ban|unban` |
 | 角色 | `GET/POST /roles`、`GET/PUT/DELETE /roles/{id}`、`GET/PUT /roles/{id}/permissions` |
 | 權限目錄 | `GET /permissions` |
 | 管理員角色 | `GET /admin-users/{id}/roles`、`POST/DELETE /admin-users/{id}/roles/{role_id}` |
-| 驗證 | `POST /auth/login` |
+| 驗證 | `POST /auth/login`、`GET /auth/me`、Demo 專用 `POST /auth/demo-login` |
 
-管理員與玩家列表皆回傳 `items/page/page_size/total/pages`。玩家列表可用 `page`、`page_size`（最大 100）、`keyword`、`status`、`level`、`sort_by=created_at|updated_at|level`、`sort_order=asc|desc`。玩家資料更新 API 目前刻意未啟用。
+管理員與玩家列表皆回傳 `items/page/page_size/total/pages`。玩家列表可用 `page`、`page_size`（最大 100）、`keyword`、`status`、`level`、`sort_by=created_at|updated_at|level`、`sort_order=asc|desc`。玩家資料更新 API 只允許修改 Email；nickname、level、status、player_code 等遊戲擁有欄位不可透過此 API 修改。
 
 狀態碼：新增 201、查詢/更新 200、刪除 204、無效更新/資源不存在/重複唯一欄位分別為 400/404/409、Schema 驗證失敗 422；資料庫錯誤回傳不含內部細節的 500。
 
-除 `/api/v1/auth/login` 和 `/health` 外，API 都需要 `Authorization: Bearer <access_token>`。`GET /api/v1/auth/me` 回傳目前管理員與有效 Permission Codes。登入採 JSON `{ "username": "...", "password": "..." }`，Access Token 預設 30 分鐘。管理員密碼最少 12 字元，由 Argon2 雜湊後儲存；AdminUser API 可建立管理員或更新密碼，但不會回傳雜湊欄位。沒有公開註冊 API。
+除 `/api/v1/auth/login`、Demo 環境的 `/api/v1/auth/demo-login` 和 `/health` 外，API 都需要 `Authorization: Bearer <access_token>`。`GET /api/v1/auth/me` 回傳目前管理員與有效 Permission Codes。登入採 JSON `{ "username": "...", "password": "..." }`，Access Token 預設 30 分鐘。管理員密碼最少 12 字元，由 Argon2 雜湊後儲存；AdminUser API 可建立管理員或更新密碼，但不會回傳雜湊欄位。沒有公開註冊 API。
 
 通過登入後仍需符合端點所需 Permission，否則回 403。Super Admin、Operator、Viewer 為不可透過 API 變更的系統角色；Super Admin 初始化只透過 CLI，管理員不能修改自己的角色或自己所屬自訂角色的權限。詳見下方 RBAC 初始化指令。
 
 ### 公開作品集 Demo
 
-公開展示使用獨立 PostgreSQL Volume 與受限的 Demo Operator，不連接開發資料庫。訪客共用合成玩家資料；Demo Audit Log 隱藏 IP 與 User-Agent，且會定期重置。建立、部署與重置步驟請見[公開作品集 Demo 環境](DEMO_DEPLOYMENT.zh-TW.md)。
+公開展示使用獨立 PostgreSQL Volume，不連接開發資料庫。訪客可一鍵以 Demo Showcase 完整體驗主要功能，或以 Viewer 查看低權限差異；種子資料與受保護帳號由後端 Demo guard 保護，不能被訪客刪除或改壞。訪客共用合成資料，Demo Audit Log 隱藏 IP 與 User-Agent，且會定期重置。建立、部署與重置步驟請見[公開作品集 Demo 環境](DEMO_DEPLOYMENT.zh-TW.md)。
 
 ### 建立或重設管理員密碼
 
@@ -148,7 +148,7 @@ JWT 是短效、無 refresh token 的 Bearer Access Token；目前沒有登入�
 - Migration `20261213_06` 在既有 `players` 表新增 nullable 的 `banned_at`、`ban_reason`、`banned_by`，並加上管理列表索引。既有玩家資料保留；歷史上已是 banned 的玩家不會被填入虛構原因。
 - 套用 Migration 後執行 `python -m app.cli seed-rbac`，以冪等方式新增 `player:ban` 和 `player:unban` 權限。
 - `GET /api/v1/players` 支援 `player_id`、keyword、status、level、註冊時間區間、分頁，以及 `created_at`、`updated_at`、`level` 排序。回應保留 `pages` 並新增相同值的 `total_pages`。
-- `POST /api/v1/players/{id}/ban` 和 `/unban` 要求原因，分別需要 `player:ban`、`player:unban`。玩家 `PUT` Route 目前停用；玩家基本資料更新需求待確認後再開放。
+- `POST /api/v1/players/{id}/ban` 和 `/unban` 要求原因，分別需要 `player:ban`、`player:unban`。玩家 `PUT` Route 只允許修改 Email；nickname、level 等遊戲擁有欄位仍不可透過管理 API 修改。
 - API 請求在認證及授權查詢前開啟單一 Transaction；所有業務 Service 和成功 AuditLog 共用該交易。Service 只 flush，不 commit；請求成功時由 `get_db` 統一提交，例外則 rollback。安全事件仍以獨立交易保存。
 
 ## Game Catalog：Item 與 Currency Definitions

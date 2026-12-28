@@ -1,14 +1,16 @@
 from datetime import datetime, timezone
 
-from sqlalchemy import select, text
-from sqlalchemy.exc import ArgumentError
+from sqlalchemy import delete, select, text
 from sqlalchemy.engine import make_url
+from sqlalchemy.exc import ArgumentError
 from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.domains.currency_catalog.models import CurrencyDefinition
 from app.domains.item_catalog.models import ItemDefinition
-from app.services.rbac import seed_demo_role
+from app.models import AdminUser, Document, Player, Role
+from app.rbac import DEMO_ROLE_NAME, SHOWCASE_ROLE_NAME, VIEWER_ROLE_NAME
+from app.services.rbac import seed_demo_role, seed_showcase_role, seed_viewer_role
 from app.synthetic_data.generator import ensure_nonproduction_enabled, generate_dataset
 
 DEMO_CATALOG_ITEMS = (
@@ -47,6 +49,20 @@ DEMO_DATASET_SEED = 20261216
 DEMO_PLAYER_COUNT = 60
 
 
+def is_demo_login_environment() -> bool:
+    """Return whether one-click login may run in this configured environment."""
+    if settings.app_env.casefold() != "demo" or not settings.demo_mode:
+        return False
+    try:
+        database_url = make_url(settings.database_url)
+    except (ArgumentError, TypeError, ValueError):
+        return False
+    return (
+        database_url.get_backend_name() == "postgresql"
+        and database_url.database == "game_demo"
+    )
+
+
 def require_demo_environment() -> None:
     if settings.app_env.casefold() != "demo" or not settings.demo_mode:
         raise ValueError("This command is only permitted in the dedicated DEMO_MODE environment.")
@@ -72,6 +88,7 @@ def seed_demo_catalog(db: Session) -> None:
             for field, value in values.items():
                 setattr(item, field, value)
         item.is_active = True
+        item.is_demo_seed = True
 
     for values in DEMO_CATALOG_CURRENCIES:
         currency = db.scalar(
@@ -84,13 +101,47 @@ def seed_demo_catalog(db: Session) -> None:
             for field, value in values.items():
                 setattr(currency, field, value)
         currency.is_active = True
+        currency.is_demo_seed = True
+    db.flush()
+
+
+def mark_protected_demo_admins(db: Session) -> None:
+    """Mark configured demo accounts and system-role holders as seed data."""
+    protected_usernames = {
+        username
+        for username in (settings.demo_showcase_username, settings.demo_viewer_username)
+        if username
+    }
+    admins = list(db.scalars(select(AdminUser)).all())
+    for admin in admins:
+        role_names = {role.name for role in admin.roles if role.is_system}
+        if admin.username in protected_usernames or role_names.intersection(
+            {"Super Admin", DEMO_ROLE_NAME, SHOWCASE_ROLE_NAME, VIEWER_ROLE_NAME}
+        ):
+            admin.is_demo_seed = True
     db.flush()
 
 
 def seed_demo_environment(db: Session) -> None:
     require_demo_environment()
     seed_demo_role(db)
+    seed_showcase_role(db)
+    seed_viewer_role(db)
     seed_demo_catalog(db)
+    mark_protected_demo_admins(db)
+
+
+def delete_visitor_created_data(db: Session) -> None:
+    """Delete visitor-created rows while preserving protected demo seed data."""
+    db.execute(delete(Player).where(Player.is_demo_seed.is_(False)))
+    db.execute(delete(Document).where(Document.is_demo_seed.is_(False)))
+    db.execute(delete(ItemDefinition).where(ItemDefinition.is_demo_seed.is_(False)))
+    db.execute(
+        delete(CurrencyDefinition).where(CurrencyDefinition.is_demo_seed.is_(False))
+    )
+    db.execute(delete(AdminUser).where(AdminUser.is_demo_seed.is_(False)))
+    db.execute(delete(Role).where(Role.is_system.is_(False)))
+    db.flush()
 
 
 def reset_demo_data(db: Session) -> None:
@@ -108,6 +159,9 @@ def reset_demo_data(db: Session) -> None:
             "player_currencies, players, audit_logs CASCADE"
         )
     )
+
+    delete_visitor_created_data(db)
+    seed_demo_environment(db)
 
     generate_dataset(
         db,

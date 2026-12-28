@@ -4,6 +4,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.audit import AuditContext
+from app.config import settings
+from app.demo_guard import ensure_demo_creation_capacity, ensure_not_demo_seed
 from app.domains.currency_catalog.models import CurrencyDefinition
 from app.domains.currency_catalog.schemas import CurrencyCreate, CurrencyUpdate
 from app.exceptions import BadRequestError, NotFoundError
@@ -33,6 +35,9 @@ def get_currency(db: Session, currency_id: UUID) -> CurrencyDefinition:
 def create_currency(
     db: Session, payload: CurrencyCreate, audit: AuditContext
 ) -> CurrencyDefinition:
+    ensure_demo_creation_capacity(
+        db, audit, CurrencyDefinition, limit=settings.demo_max_created_currencies, label="currency definitions"
+    )
     currency = CurrencyDefinition(id=uuid4(), **payload.model_dump())
     db.add(currency)
     db.flush()
@@ -53,6 +58,7 @@ def update_currency(
     db: Session, currency_id: UUID, payload: CurrencyUpdate, audit: AuditContext
 ) -> CurrencyDefinition:
     currency = get_currency(db, currency_id)
+    ensure_not_demo_seed(db, audit, currency, "currency definition")
     changes = payload.model_dump(exclude_unset=True)
     if not changes:
         raise BadRequestError("At least one field must be provided.")
@@ -75,6 +81,7 @@ def update_currency(
 
 def delete_currency(db: Session, currency_id: UUID, audit: AuditContext) -> None:
     currency = get_currency(db, currency_id)
+    ensure_not_demo_seed(db, audit, currency, "currency definition")
     snapshot = _snapshot(currency)
     db.delete(currency)
     append_business_log(

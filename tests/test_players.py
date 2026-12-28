@@ -208,11 +208,16 @@ def test_keyword_status_level_and_sort_filters_combine(client):
     assert [item["player_code"] for item in body["items"]] == ["guild-active-high"]
 
 
-def test_player_update_route_is_disabled(client):
+def test_player_update_route_updates_email_only(client):
     created = create_player(client)
     response = client.put(f"/api/v1/players/{created['id']}", json={"email": "updated@example.com"})
-    assert response.status_code == 405
-    assert client.get(f"/api/v1/players/{created['id']}").json()["email"] == "player1@example.com"
+    assert response.status_code == 200
+    assert response.json()["email"] == "updated@example.com"
+    assert client.get(f"/api/v1/players/{created['id']}").json()["email"] == "updated@example.com"
+    rejected = client.put(
+        f"/api/v1/players/{created['id']}", json={"nickname": "Changed"}
+    )
+    assert rejected.status_code == 422
 
 
 def test_delete_player(client):

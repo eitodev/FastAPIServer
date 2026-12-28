@@ -10,9 +10,16 @@ from app.database import SessionLocal
 from app.demo import reset_demo_data, seed_demo_environment
 from app.exceptions import ConflictError, NotFoundError
 from app.models import AdminUser
+from app.rbac import SHOWCASE_ROLE_NAME, VIEWER_ROLE_NAME
 from app.security import hash_password
 from app.services.audit_logs import append_business_log
-from app.services.rbac import bootstrap_super_admin, seed_demo_role, seed_rbac
+from app.services.rbac import (
+    bootstrap_super_admin,
+    seed_demo_role,
+    seed_rbac,
+    seed_showcase_role,
+    seed_viewer_role,
+)
 
 
 def _prompt_password() -> str:
@@ -85,19 +92,33 @@ def seed_demo_data() -> None:
     _require_demo_mode()
     with SessionLocal.begin() as db:
         seed_demo_environment(db)
-    print("Demo permissions, role, item catalog, and currency catalog are ready.")
+    print("Demo permissions, roles, item catalog, and currency catalog are ready.")
 
 
-def create_demo_admin() -> None:
+def _create_protected_demo_account(
+    *,
+    account_label: str,
+    configured_username: str | None,
+    role_name: str,
+    seed_role,
+    audit_action: str,
+) -> None:
     _require_demo_mode()
-    username = input("Demo admin username: ").strip()
-    email = str(TypeAdapter(EmailStr).validate_python(input("Demo admin email: ").strip()))
+    default_hint = f" [{configured_username}]" if configured_username else ""
+    username = input(f"{account_label} username{default_hint}: ").strip() or (
+        configured_username or ""
+    )
+    email = str(TypeAdapter(EmailStr).validate_python(input(f"{account_label} email: ").strip()))
     password = _prompt_password()
     if not username or len(username) > 100:
         raise ValueError("Username must contain 1 to 100 characters.")
+    if configured_username and username != configured_username:
+        raise ValueError(
+            f"Username must match the configured demo username '{configured_username}'."
+        )
 
     with SessionLocal.begin() as db:
-        demo_role = seed_demo_role(db)
+        role = seed_role(db)
         if db.scalar(select(AdminUser).where(AdminUser.username == username)):
             raise ValueError("Username already exists.")
         if db.scalar(select(AdminUser).where(AdminUser.email == email)):
@@ -106,27 +127,61 @@ def create_demo_admin() -> None:
             username=username,
             email=email,
             hashed_password=hash_password(password),
+            is_demo_seed=True,
         )
-        admin.roles.append(demo_role)
+        admin.roles.append(role)
         db.add(admin)
         db.flush()
         append_business_log(
             db,
             context=AuditContext(actor_type="system"),
-            action="admin.demo.create",
+            action=audit_action,
             resource_type="admin_user",
             resource_id=admin.id,
             old_values=None,
-            new_values={"username": username, "email": email, "roles": [demo_role.name]},
+            new_values={"username": username, "email": email, "roles": [role.name]},
         )
-    print(f"Demo admin '{username}' created with the restricted Demo Operator role.")
+    print(f"{account_label} '{username}' created with the {role_name} role.")
+
+
+def create_demo_admin() -> None:
+    _create_protected_demo_account(
+        account_label="Demo admin",
+        configured_username=None,
+        role_name="Demo Operator",
+        seed_role=seed_demo_role,
+        audit_action="admin.demo.create",
+    )
+
+
+def create_showcase_admin() -> None:
+    _create_protected_demo_account(
+        account_label="Showcase admin",
+        configured_username=settings.demo_showcase_username,
+        role_name=SHOWCASE_ROLE_NAME,
+        seed_role=seed_showcase_role,
+        audit_action="admin.demo_showcase.create",
+    )
+
+
+def create_viewer_admin() -> None:
+    _create_protected_demo_account(
+        account_label="Viewer admin",
+        configured_username=settings.demo_viewer_username,
+        role_name=VIEWER_ROLE_NAME,
+        seed_role=seed_viewer_role,
+        audit_action="admin.demo_viewer.create",
+    )
 
 
 def reset_demo() -> None:
     _require_demo_mode()
     with SessionLocal.begin() as db:
         reset_demo_data(db)
-    print("Demo player data, balances, transaction history, and audit history were reset.")
+    print(
+        "Demo visitor data was removed and player, asset, transaction, "
+        "and audit data were reset."
+    )
 
 
 def bootstrap_super_admin_user(username: str) -> None:
@@ -146,8 +201,14 @@ def main() -> None:
     commands.add_parser(
         "seed-rbac", help="Create or safely refresh RBAC permissions and default roles"
     )
-    commands.add_parser("seed-demo", help="Seed the restricted demo role and synthetic catalogs")
+    commands.add_parser("seed-demo", help="Seed demo roles and synthetic catalogs")
     commands.add_parser("create-demo-admin", help="Create a password-protected Demo Operator")
+    commands.add_parser(
+        "create-showcase-admin", help="Create the protected one-click Demo Showcase account"
+    )
+    commands.add_parser(
+        "create-viewer-admin", help="Create the protected one-click Viewer account"
+    )
     reset_demo_parser = commands.add_parser(
         "reset-demo-data", help="Replace all player, asset, transaction, and audit demo data"
     )
@@ -173,6 +234,10 @@ def main() -> None:
             seed_demo_data()
         elif args.command == "create-demo-admin":
             create_demo_admin()
+        elif args.command == "create-showcase-admin":
+            create_showcase_admin()
+        elif args.command == "create-viewer-admin":
+            create_viewer_admin()
         elif args.command == "reset-demo-data":
             reset_demo()
         else:

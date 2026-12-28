@@ -9,6 +9,16 @@ class Settings(BaseSettings):
     app_env: str = "production"
     synthetic_data_enabled: bool = False
     demo_mode: bool = False
+    demo_showcase_username: str | None = None
+    demo_viewer_username: str | None = None
+    demo_login_rate_limit: int = 30
+    demo_login_rate_window_seconds: int = 60
+    demo_max_created_players: int = 100
+    demo_max_created_admins: int = 50
+    demo_max_created_roles: int = 50
+    demo_max_created_items: int = 100
+    demo_max_created_currencies: int = 50
+    demo_max_created_documents: int = 100
 
     @field_validator("app_env")
     @classmethod
@@ -23,6 +33,30 @@ class Settings(BaseSettings):
     def validate_jwt_secret(cls, value: SecretStr) -> SecretStr:
         if len(value.get_secret_value()) < 32:
             raise ValueError("JWT_SECRET_KEY must contain at least 32 characters")
+        return value
+
+    @field_validator("demo_showcase_username", "demo_viewer_username")
+    @classmethod
+    def normalize_demo_username(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        normalized = value.strip()
+        return normalized or None
+
+    @field_validator(
+        "demo_login_rate_limit",
+        "demo_login_rate_window_seconds",
+        "demo_max_created_players",
+        "demo_max_created_admins",
+        "demo_max_created_roles",
+        "demo_max_created_items",
+        "demo_max_created_currencies",
+        "demo_max_created_documents",
+    )
+    @classmethod
+    def validate_positive_demo_limit(cls, value: int) -> int:
+        if value < 1:
+            raise ValueError("Demo limits must be positive")
         return value
 
     @field_validator("access_token_expire_minutes")

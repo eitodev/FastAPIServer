@@ -77,8 +77,13 @@ DEMO_ROLE_PERMISSIONS: set[str] = {
     "audit_log:read",
 }
 DEMO_ROLE_NAME = "Demo Operator"
+SHOWCASE_ROLE_NAME = "Demo Showcase"
+SHOWCASE_ROLE_PERMISSIONS: set[str] = set(PERMISSIONS)
+VIEWER_ROLE_NAME = "Viewer"
 
-SYSTEM_ROLE_NAMES = frozenset(DEFAULT_ROLE_PERMISSIONS)
+SYSTEM_ROLE_NAMES = frozenset(
+    {*DEFAULT_ROLE_PERMISSIONS, DEMO_ROLE_NAME, SHOWCASE_ROLE_NAME}
+)
 
 
 def is_super_admin_role(role: Role) -> bool:

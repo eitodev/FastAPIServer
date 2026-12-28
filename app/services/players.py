@@ -5,6 +5,8 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.audit import AuditContext
+from app.config import settings
+from app.demo_guard import ensure_demo_creation_capacity, ensure_not_demo_seed
 from app.exceptions import BadRequestError, ConflictError, NotFoundError
 from app.models import Player
 from app.schemas import PlayerCreate, PlayerUpdate
@@ -30,6 +32,9 @@ def _snapshot(player: Player) -> dict[str, object]:
 
 
 def create_player(db: Session, payload: PlayerCreate, audit: AuditContext) -> Player:
+    ensure_demo_creation_capacity(
+        db, audit, Player, limit=settings.demo_max_created_players, label="players"
+    )
     values = payload.model_dump()
     if values["registered_at"] is None:
         values.pop("registered_at")
@@ -126,6 +131,7 @@ def update_player(
 
 def delete_player(db: Session, player_id: UUID, audit: AuditContext) -> None:
     player = get_player(db, player_id)
+    ensure_not_demo_seed(db, audit, player, "player")
     db.delete(player)
     append_business_log(
         db,

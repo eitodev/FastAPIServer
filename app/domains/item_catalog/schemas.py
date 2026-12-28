@@ -71,6 +71,7 @@ class ItemResponse(BaseModel):
     is_active: bool
     is_stackable: bool
     max_stack: int
+    is_demo_seed: bool = False
     created_at: datetime
     updated_at: datetime
 

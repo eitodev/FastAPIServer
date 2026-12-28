@@ -4,6 +4,11 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from app.audit import AuditContext
+from app.demo_guard import (
+    demo_guard_applies,
+    ensure_demo_role_creation_capacity,
+    ensure_not_demo_seed,
+)
 from app.exceptions import BadRequestError, ConflictError, ForbiddenError, NotFoundError
 from app.models import AdminUser, Permission, Role, admin_user_roles
 from app.rbac import (
@@ -11,6 +16,9 @@ from app.rbac import (
     DEMO_ROLE_NAME,
     DEMO_ROLE_PERMISSIONS,
     PERMISSIONS,
+    SHOWCASE_ROLE_NAME,
+    SHOWCASE_ROLE_PERMISSIONS,
+    VIEWER_ROLE_NAME,
     is_super_admin_role,
 )
 from app.schemas import RoleCreate, RoleUpdate
@@ -47,31 +55,60 @@ def seed_rbac(db: Session) -> None:
     db.flush()
 
 
-def seed_demo_role(db: Session) -> Role:
-    """Create or refresh the fixed, least-privilege role used by the public demo."""
+def _seed_system_role(
+    db: Session, *, name: str, description: str, permission_codes: set[str]
+) -> Role:
     seed_rbac(db)
     permissions = {
         permission.code: permission
         for permission in db.scalars(
-            select(Permission).where(Permission.code.in_(DEMO_ROLE_PERMISSIONS))
+            select(Permission).where(Permission.code.in_(permission_codes))
         )
     }
-    if permissions.keys() != DEMO_ROLE_PERMISSIONS:
-        raise RuntimeError("The demo role references an unseeded permission.")
+    if permissions.keys() != permission_codes:
+        raise RuntimeError(f"The {name} role references an unseeded permission.")
 
-    role = db.scalar(select(Role).where(Role.name == DEMO_ROLE_NAME))
+    role = db.scalar(select(Role).where(Role.name == name))
     if role is None:
-        role = Role(
-            name=DEMO_ROLE_NAME,
-            description="Restricted role for the shared synthetic-data demo environment.",
-            is_system=True,
-        )
+        role = Role(name=name, description=description, is_system=True)
         db.add(role)
         db.flush()
     role.is_system = True
-    role.description = "Restricted role for the shared synthetic-data demo environment."
-    role.permissions = [permissions[code] for code in sorted(DEMO_ROLE_PERMISSIONS)]
+    role.description = description
+    role.permissions = [permissions[code] for code in sorted(permission_codes)]
     db.flush()
+    return role
+
+
+def seed_demo_role(db: Session) -> Role:
+    """Create or refresh the fixed, least-privilege role used by the public demo."""
+    return _seed_system_role(
+        db,
+        name=DEMO_ROLE_NAME,
+        description="Restricted role for the shared synthetic-data demo environment.",
+        permission_codes=DEMO_ROLE_PERMISSIONS,
+    )
+
+
+def seed_showcase_role(db: Session) -> Role:
+    """Create or refresh the full-experience role used by one-click demo login.
+
+    The role has broad permissions, while demo guards protect seed data and the
+    Super Admin boundary. It is a system role and cannot be edited through the API.
+    """
+    return _seed_system_role(
+        db,
+        name=SHOWCASE_ROLE_NAME,
+        description="Full-experience role for the shared synthetic-data demo environment.",
+        permission_codes=SHOWCASE_ROLE_PERMISSIONS,
+    )
+
+
+def seed_viewer_role(db: Session) -> Role:
+    seed_rbac(db)
+    role = db.scalar(select(Role).where(Role.name == VIEWER_ROLE_NAME))
+    if role is None:
+        raise RuntimeError("The Viewer role was not seeded.")
     return role
 
 
@@ -89,6 +126,7 @@ def get_role(db: Session, role_id: UUID) -> Role:
 
 
 def create_role(db: Session, payload: RoleCreate, audit: AuditContext) -> Role:
+    ensure_demo_role_creation_capacity(db, audit)
     role = Role(name=payload.name, description=payload.description)
     role.id = uuid4()
     db.add(role)
@@ -224,6 +262,9 @@ def assign_admin_role(
     role = get_role(db, role_id)
     if is_super_admin_role(role):
         raise ForbiddenError("Super Admin can only be granted through the CLI bootstrap command.")
+    ensure_not_demo_seed(db, audit, admin, "administrator")
+    if demo_guard_applies(db, audit) and role.is_system and role.name == SHOWCASE_ROLE_NAME:
+        raise ForbiddenError("Demo Showcase can only be assigned through the demo CLI.")
     old_roles = _role_snapshots(list(admin.roles))
     if role not in admin.roles:
         admin.roles.append(role)
@@ -251,6 +292,7 @@ def remove_admin_role(
     role = get_role(db, role_id)
     if is_super_admin_role(role):
         raise ForbiddenError("Super Admin can only be managed through the CLI.")
+    ensure_not_demo_seed(db, audit, admin, "administrator")
     if role in admin.roles:
         old_roles = _role_snapshots(list(admin.roles))
         admin.roles.remove(role)
@@ -283,6 +325,7 @@ def bootstrap_super_admin(db: Session, username: str) -> None:
     )
     if assigned_admin_ids and admin.id not in assigned_admin_ids:
         raise ConflictError("Super Admin has already been bootstrapped for another account.")
+    admin.is_demo_seed = True
     if admin.id not in assigned_admin_ids:
         admin.roles.append(super_admin)
         context = AuditContext(actor_type="system")

@@ -101,11 +101,15 @@ def test_admin_password_migration_preserves_existing_users_and_downgrades(tmp_pa
         command.upgrade(config, "20261209_02")
         with engine.begin() as connection:
             connection.execute(
-                AdminUser.__table__.insert().values(
-                    id=UUID("48171c12-a0d8-4d0e-b1df-abff1d86061d"),
-                    username="legacy-admin",
-                    email="legacy@example.com",
-                )
+                text(
+                    "INSERT INTO admin_users (id, username, email) "
+                    "VALUES (:id, :username, :email)"
+                ),
+                {
+                    "id": UUID("48171c12-a0d8-4d0e-b1df-abff1d86061d").hex,
+                    "username": "legacy-admin",
+                    "email": "legacy@example.com",
+                },
             )
         command.upgrade(config, "head")
         columns = {column["name"]: column for column in inspect(engine).get_columns("admin_users")}
@@ -334,11 +338,15 @@ def test_rbac_migration_preserves_admin_and_has_expected_constraints(tmp_path):
         command.upgrade(config, "20261210_03")
         with engine.begin() as connection:
             connection.execute(
-                AdminUser.__table__.insert().values(
-                    id=admin_id,
-                    username="preserved-admin",
-                    email="preserved@example.com",
-                )
+                text(
+                    "INSERT INTO admin_users (id, username, email) "
+                    "VALUES (:id, :username, :email)"
+                ),
+                {
+                    "id": admin_id.hex,
+                    "username": "preserved-admin",
+                    "email": "preserved@example.com",
+                },
             )
         command.upgrade(config, "head")
 

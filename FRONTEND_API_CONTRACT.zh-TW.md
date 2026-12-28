@@ -32,9 +32,9 @@ Authorization: Bearer <access_token>
 
 `GET /auth/me`（需登入）
 
-回傳 `id`、`username`、`email` 與 `permission_codes: string[]`。Permission Codes 是從資料庫即時合併該管理員所有角色權限，前端可用於選單及按鈕顯示。伺服器仍會在每個受保護 API 再次檢查權限。
+回傳 `id`、`username`、`email`、`is_demo_seed`、`roles: string[]` 與 `permission_codes: string[]`。Permission Codes 是從資料庫即時合併該管理員所有角色權限，前端可用於選單及按鈕顯示。伺服器仍會在每個受保護 API 再次檢查權限。
 
-注意：`/auth/me` 已加入目前程式碼，但 Docker Engine 目前未啟動，尚未從執行中的 OpenAPI 文件確認部署版本包含此路由。前端開發前應啟動／重建 API，並從 `/openapi.json` 確認規格。
+Demo 環境另提供 `POST /auth/demo-login`，body 為 `{ "account": "showcase" }` 或 `{ "account": "viewer" }`。此 endpoint 只在 `APP_ENV=demo`、`DEMO_MODE=true` 且設定指向專用 `game_demo` 資料庫時可用；其他環境回 `404`，超過速率限制回 `429`。前端不要寫入 Demo 密碼。
 
 ## 3. Endpoint 與頁面對照
 
@@ -57,7 +57,7 @@ Authorization: Bearer <access_token>
 | Audit Log | `GET /audit-logs`、`GET /audit-logs/{log_id}` | `audit_log:read` |
 | Documents | `/documents` CRUD | `document:read/create/update/delete` 各自對應讀寫操作 |
 
-更新玩家資料的 `PUT /players/{player_id}` 目前未註冊。玩家 nickname、level 等遊戲內資料不應出現在管理介面的編輯表單。
+更新玩家資料的 `PUT /players/{player_id}` 只接受 `email`。玩家 nickname、level 等遊戲內資料不應出現在管理介面的編輯表單。玩家、管理員、目錄與 Document 回應包含 `is_demo_seed`；前端應顯示種子徽章並停用不允許的刪除／修改操作，後端仍會強制檢查。
 
 ## 4. 查詢與表單規則
 
@@ -95,21 +95,12 @@ Authorization: Bearer <access_token>
 
 API 回應會包含 `X-Request-ID`，錯誤回報可一併附上此值，但不可附上 Token 或密碼。
 
-## 7. 公開 Demo 帳號權限建議
+## 7. 公開 Demo 展示權限
 
-目前預設 Operator 角色只有 `player:read`、`player:update`，沒有背包或貨幣操作權限；由於玩家更新路由關閉，預設 Operator 不足以展示實際管理流程。
-
-建議另建獨立 `Demo Operator` 自訂角色，限制在專用 Demo 資料庫：
-
-- 允許：`player:read`、`player:ban`、`player:unban`、`inventory:read/grant/remove/adjust`、`player_currency:read/grant/consume/adjust`、`currency_transaction:read`、`item:read`、`currency:read`。
-- 不允許：管理員與角色管理、Permission 指派、目錄新增／修改／刪除、玩家刪除、Super Admin 權限。
-- 不授予共用訪客 `audit_log:read`：Audit Log 包含 IP 與 User-Agent，且查詢目前不是依訪客隔離。可在本機或以遮罩過的靜態範例展示稽核功能。
-
-Demo 資料必須與開發／正式資料分離，建立定期還原流程及頁面告知。登入頁公開前應加登入速率限制；公開服務應只提供 HTTPS，PostgreSQL 不可對公網開放。
-
-## 8. Phase 0 現況與待解決項目
-
-1. `/auth/me` 的程式碼已加入工作目錄；尚未在 Docker Engine 啟動後重建 API 並從 OpenAPI 確認執行版本。
-2. 本機 `compose.yaml` 對主機發佈 PostgreSQL `5432` 與 API `8000`，只適合本機開發。公開部署需另設 production/demo compose 或部署設定，移除 DB 公開埠並由 HTTPS Proxy 對外服務。
-3. 後端尚未設定 CORS，也未看到登入速率限制；若採同源反向代理可不必開放跨來源 CORS，但登入節流仍需在公開前補上。
-4. 本階段沒有修改後端功能。前端實作開始前，需啟動 Docker Desktop，重建 API，並檢查 `/openapi.json` 含 `GET /api/v1/auth/me`。公開部署細節留到 Phase 8。
+- `Demo Showcase` 是系統角色，具備完整展示所需權限，但不是 Super Admin。
+- `Viewer` 只有 `player:read`，用於展示低權限差異。
+- 訪客可 CRUD 自己建立的玩家、目錄、管理員、自訂角色與 Document。
+- 種子玩家與種子目錄不可刪除；種子目錄不可修改或停用；Showcase／Viewer／Super Admin 等受保護帳號不可被訪客修改、刪除或變更角色。
+- 不能透過 API 指派 Super Admin 或 Demo Showcase。
+- 自訂角色即使取得全部 Permission，也不能繞過 Demo seed guard。
+- Demo 資料與開發／正式資料分離，定期重置；公開服務只提供 HTTPS，PostgreSQL 不可對公網開放。

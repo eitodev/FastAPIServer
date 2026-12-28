@@ -2,10 +2,14 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import select
 
 from app.audit import make_audit_context
+from app.config import settings
 from app.database import DbSession
+from app.demo import is_demo_login_environment
 from app.dependencies import get_current_admin
 from app.models import AdminUser, Permission, Role, admin_user_roles, role_permissions
-from app.schemas import AccessTokenResponse, CurrentAdminResponse, LoginRequest
+from app.rate_limit import demo_login_rate_limiter
+from app.rbac import SHOWCASE_ROLE_NAME, VIEWER_ROLE_NAME
+from app.schemas import AccessTokenResponse, CurrentAdminResponse, DemoLoginRequest, LoginRequest
 from app.security import DUMMY_PASSWORD_HASH, create_access_token, verify_password
 from app.services.audit_logs import record_security_event
 
@@ -33,6 +37,8 @@ def get_me(db: DbSession, admin: AdminUser = Depends(get_current_admin)) -> Curr
         id=admin.id,
         username=admin.username,
         email=admin.email,
+        is_demo_seed=admin.is_demo_seed,
+        roles=sorted(role.name for role in admin.roles),
         permission_codes=permission_codes,
     )
 
@@ -59,6 +65,72 @@ def login(payload: LoginRequest, request: Request, db: DbSession) -> AccessToken
         context=context,
         action="auth.login",
         reason="login_succeeded",
+        status="success",
+    )
+    return AccessTokenResponse(access_token=create_access_token(admin.id))
+
+
+@router.post(
+    "/demo-login",
+    response_model=AccessTokenResponse,
+    responses={
+        404: {"description": "Demo login is not available in this environment."},
+        429: {"description": "Too many demo login attempts."},
+    },
+    summary="One-click login for the dedicated public demo",
+)
+def demo_login(
+    payload: DemoLoginRequest, request: Request, db: DbSession
+) -> AccessTokenResponse:
+    request.state.audit_bind = db.get_bind()
+    request.state.audit_context = make_audit_context(request, actor_type="admin")
+    if not is_demo_login_environment():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+
+    client_ip = request.client.host if request.client else "unknown"
+    if not demo_login_rate_limiter.allow(
+        f"{client_ip}:{payload.account}",
+        limit=settings.demo_login_rate_limit,
+        window_seconds=settings.demo_login_rate_window_seconds,
+    ):
+        request.state.audit_action = "auth.demo_login"
+        request.state.audit_reason = "rate_limited"
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many demo login attempts. Please try again later.",
+        )
+
+    if payload.account == "showcase":
+        username = settings.demo_showcase_username
+        role_name = SHOWCASE_ROLE_NAME
+    else:
+        username = settings.demo_viewer_username
+        role_name = VIEWER_ROLE_NAME
+
+    admin = None
+    if username:
+        admin = db.scalar(
+            select(AdminUser)
+            .join(AdminUser.roles)
+            .where(
+                AdminUser.username == username,
+                AdminUser.is_demo_seed.is_(True),
+                Role.name == role_name,
+                Role.is_system.is_(True),
+            )
+        )
+    if admin is None:
+        request.state.audit_action = "auth.demo_login"
+        request.state.audit_reason = "demo_account_not_configured"
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+
+    context = make_audit_context(request, admin)
+    request.state.audit_context = context
+    record_security_event(
+        db.get_bind(),
+        context=context,
+        action="auth.demo_login",
+        reason=f"{payload.account}_login_succeeded",
         status="success",
     )
     return AccessTokenResponse(access_token=create_access_token(admin.id))

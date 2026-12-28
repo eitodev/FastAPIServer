@@ -124,6 +124,7 @@ def _player_profile(rng: random.Random, index: int, dataset_key: str, as_of: dat
         status="active",  # Asset services require active players while history is generated.
         registered_at=registered_at,
         last_login_at=last_login_at,
+        is_demo_seed=True,
     )
     return player, status, banned_at, ban_reason
 

@@ -28,6 +28,7 @@ class DocumentResponse(BaseModel):
     id: UUID
     title: str
     content: str
+    is_demo_seed: bool = False
     created_at: datetime
     updated_at: datetime
 
@@ -92,10 +93,16 @@ class AccessTokenResponse(BaseModel):
     token_type: str = "bearer"
 
 
+class DemoLoginRequest(BaseModel):
+    account: Literal["showcase", "viewer"]
+
+
 class CurrentAdminResponse(BaseModel):
     id: UUID
     username: str
     email: EmailStr
+    is_demo_seed: bool = False
+    roles: list[str] = []
     permission_codes: list[str]
 
     model_config = ConfigDict(from_attributes=True)
@@ -105,6 +112,7 @@ class AdminUserResponse(BaseModel):
     id: UUID
     username: str
     email: EmailStr
+    is_demo_seed: bool = False
     created_at: datetime
     updated_at: datetime
 
@@ -201,6 +209,7 @@ class PlayerResponse(BaseModel):
     banned_at: datetime | None
     ban_reason: str | None
     banned_by: UUID | None
+    is_demo_seed: bool = False
     created_at: datetime
     updated_at: datetime
 

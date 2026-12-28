@@ -18,7 +18,7 @@ def test_business_mutations_record_allowlisted_snapshots(client, test_engine):
     player_id = UUID(created.json()["id"])
     assert (
         client.put(f"/api/v1/players/{player_id}", json={"email": "after@example.com"}).status_code
-        == 405
+        == 200
     )
     assert client.delete(f"/api/v1/players/{player_id}").status_code == 204
 
@@ -30,7 +30,11 @@ def test_business_mutations_record_allowlisted_snapshots(client, test_engine):
                 .order_by(AuditLog.created_at, AuditLog.action)
             )
         )
-    assert {log.action for log in logs} == {"player.create", "player.delete"}
+    assert {log.action for log in logs} == {
+        "player.create",
+        "player.update",
+        "player.delete",
+    }
     assert all(log.actor_type == "admin" and log.actor_id for log in logs)
 
 

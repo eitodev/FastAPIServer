@@ -4,6 +4,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.audit import AuditContext
+from app.config import settings
+from app.demo_guard import ensure_demo_creation_capacity, ensure_not_demo_seed
 from app.domains.item_catalog.models import ItemDefinition
 from app.domains.item_catalog.schemas import ItemCreate, ItemUpdate
 from app.exceptions import BadRequestError, NotFoundError
@@ -33,6 +35,9 @@ def get_item(db: Session, item_id: UUID) -> ItemDefinition:
 
 
 def create_item(db: Session, payload: ItemCreate, audit: AuditContext) -> ItemDefinition:
+    ensure_demo_creation_capacity(
+        db, audit, ItemDefinition, limit=settings.demo_max_created_items, label="item definitions"
+    )
     item = ItemDefinition(id=uuid4(), **payload.model_dump())
     db.add(item)
     db.flush()
@@ -55,6 +60,7 @@ def update_item(
     item = db.scalar(select(ItemDefinition).where(ItemDefinition.id == item_id).with_for_update())
     if item is None:
         raise NotFoundError("Item")
+    ensure_not_demo_seed(db, audit, item, "item definition")
     changes = payload.model_dump(exclude_unset=True)
     if not changes:
         raise BadRequestError("At least one field must be provided.")
@@ -87,6 +93,7 @@ def update_item(
 
 def delete_item(db: Session, item_id: UUID, audit: AuditContext) -> None:
     item = get_item(db, item_id)
+    ensure_not_demo_seed(db, audit, item, "item definition")
     snapshot = _snapshot(item)
     db.delete(item)
     append_business_log(

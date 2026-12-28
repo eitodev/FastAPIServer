@@ -4,6 +4,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.audit import AuditContext
+from app.config import settings
+from app.demo_guard import ensure_demo_creation_capacity, ensure_not_demo_seed
 from app.exceptions import NotFoundError
 from app.models import Document
 from app.schemas import DocumentCreate, DocumentUpdate
@@ -11,6 +13,9 @@ from app.services.audit_logs import append_business_log
 
 
 def create_document(db: Session, payload: DocumentCreate, audit: AuditContext) -> Document:
+    ensure_demo_creation_capacity(
+        db, audit, Document, limit=settings.demo_max_created_documents, label="documents"
+    )
     document = Document(**payload.model_dump())
     db.add(document)
     db.flush()
@@ -42,6 +47,7 @@ def update_document(
     db: Session, document_id: UUID, payload: DocumentUpdate, audit: AuditContext
 ) -> Document:
     document = get_document(db, document_id)
+    ensure_not_demo_seed(db, audit, document, "document")
     changes = payload.model_dump(exclude_unset=True)
     if not changes:
         from app.exceptions import BadRequestError
@@ -66,6 +72,7 @@ def update_document(
 
 def delete_document(db: Session, document_id: UUID, audit: AuditContext) -> None:
     document = get_document(db, document_id)
+    ensure_not_demo_seed(db, audit, document, "document")
     db.delete(document)
     append_business_log(
         db,

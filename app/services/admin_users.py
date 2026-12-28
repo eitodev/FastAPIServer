@@ -4,7 +4,9 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.audit import AuditContext
-from app.exceptions import BadRequestError, NotFoundError
+from app.config import settings
+from app.demo_guard import ensure_demo_creation_capacity, ensure_not_demo_seed
+from app.exceptions import BadRequestError, ForbiddenError, NotFoundError
 from app.models import AdminUser
 from app.schemas import AdminUserCreate, AdminUserUpdate
 from app.security import hash_password
@@ -12,6 +14,9 @@ from app.services.audit_logs import append_business_log
 
 
 def create_admin_user(db: Session, payload: AdminUserCreate, audit: AuditContext) -> AdminUser:
+    ensure_demo_creation_capacity(
+        db, audit, AdminUser, limit=settings.demo_max_created_admins, label="administrators"
+    )
     user = AdminUser(
         id=uuid4(),
         username=payload.username,
@@ -55,6 +60,7 @@ def update_admin_user(
     db: Session, user_id: UUID, payload: AdminUserUpdate, audit: AuditContext
 ) -> AdminUser:
     user = get_admin_user(db, user_id)
+    ensure_not_demo_seed(db, audit, user, "administrator")
     old_values = {"username": user.username, "email": user.email}
     changes = payload.model_dump(exclude_unset=True)
     credential_changed = "password" in changes
@@ -83,6 +89,11 @@ def update_admin_user(
 
 def delete_admin_user(db: Session, user_id: UUID, audit: AuditContext) -> None:
     user = get_admin_user(db, user_id)
+    if audit.actor_id == user.id:
+        raise ForbiddenError("Administrators cannot delete themselves.")
+    ensure_not_demo_seed(db, audit, user, "administrator")
+    if any(role.is_system and role.name == "Super Admin" for role in user.roles):
+        raise ForbiddenError("The Super Admin account cannot be deleted through the API.")
     old_values = {"username": user.username, "email": user.email}
     db.delete(user)
     append_business_log(

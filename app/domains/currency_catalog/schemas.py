@@ -45,6 +45,7 @@ class CurrencyResponse(BaseModel):
     name: str
     description: str | None
     is_active: bool
+    is_demo_seed: bool = False
     created_at: datetime
     updated_at: datetime
 
