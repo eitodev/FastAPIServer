@@ -1,187 +1,276 @@
-# Game Management API
+# Game Operations Backend API
 
-FastAPI + PostgreSQL 的遊戲後台管理 API。保留既有文件 CRUD，並提供 AdminUser 與 Player 管理、Alembic Migration 和隔離的 pytest。
+具備 **RBAC、稽核紀錄、資產交易一致性與公開展示防護** 的遊戲營運後台 API。
 
-## 技術與需求
+本專案以 **FastAPI + SQLAlchemy 2.x + PostgreSQL 16** 建置，處理管理員權限、玩家管理、道具／貨幣目錄、玩家背包與貨幣餘額，以及不可竄改的資產交易流水。它不是遊戲即時伺服器，而是營運人員使用的管理後台；設計重點放在「資產不能重複發放、權限變更要立即生效、每次異動都要能追溯」。
 
-- Python 3.10+
-- FastAPI、Pydantic 2、SQLAlchemy 2、Psycopg 3
-- PostgreSQL 16
-- Alembic 管理資料庫版本
-- pytest + SQLite 隔離資料庫執行測試
+<!-- 公開部署完成後，在這裡加入 Demo、操作影片與前端 Repository 連結。 -->
 
-## Docker Compose 啟動
+## 專案重點
 
-```powershell
-Copy-Item .env.example .env
-# 先將 .env 的 JWT_SECRET_KEY 設為隨機密鑰（至少 32 字元）
-python -c "import secrets; print(secrets.token_urlsafe(48))"
-docker compose up -d --build
-docker compose ps
-docker compose logs --tail 100 api db
+- **資產交易一致性**：玩家餘額／背包數量、append-only 交易流水與 audit log 在同一個 request transaction 內提交；任一步失敗，整筆操作 rollback。
+- **冪等處理**：道具與貨幣異動都要求 client 提供 UUID `operation_id`。相同 ID、相同內容重送時回傳既有流水，不重複入帳；相同 ID、不同內容回傳 `409 Conflict`。
+- **併發控制**：資產異動使用 PostgreSQL `SELECT ... FOR UPDATE` row lock 序列化同一玩家的讀取、計算與寫入，避免 lost update。
+- **RBAC 即時生效**：JWT 只證明管理員身分；permission 在每次 request 重新查詢資料庫。角色或權限被移除後，即使 JWT 尚未過期，下一個 request 也會得到 `403 Forbidden`。
+- **稽核可追溯**：成功異動與 audit log 同交易提交；登入失敗、`401`、`403` 等安全事件使用獨立交易保存，不會被 request rollback 一併抹消。
+- **資料庫層保護**：資產流水與 audit log 在 PostgreSQL 以 trigger 阻擋一般 `UPDATE`／`DELETE`，不只依賴 API 層約束。
+- **公開展示模式**：獨立 Demo 資料庫與合成資料；訪客可一鍵以 Showcase 完整操作主要功能，或以 Viewer 驗證低權限差異。系統預置資料、展示帳號與系統角色受後端 guard 保護，訪客資料可定期重置。
+- **可驗證的品質**：Alembic migration、Docker Compose、Ruff 與 pytest。2026-12-28 驗證結果為 **102 passed、2 skipped**；略過的是需要專用 PostgreSQL `_test` 資料庫的併發整合測試。
+
+## 核心設計
+
+### 1. 餘額與流水分離
+
+餘額表保存目前狀態，交易流水保存每一次變化的原因、操作者、異動量與異動後餘額。後台不能直接覆寫餘額而沒有紀錄；所有發放、扣除與調整都必須經過資產 service，並同時建立流水與 audit log。
+
+### 2. Request-level transaction
+
+每個 API request 共用一個 SQLAlchemy Session。Service 負責業務規則與 `flush()`，但不自行 `commit()`；request 成功時由 dependency 統一提交，發生例外時統一 rollback。這讓認證、授權、業務異動與成功 audit log 使用一致的交易邊界。
+
+### 3. 身分與授權分離
+
+登入成功後取得短效 JWT。JWT 內不保存 role 或 permission；授權判斷以資料庫當下狀態為準，因此權限撤銷不需要等待 token 過期，也不需要維護 token revocation list 才能讓 RBAC 變更生效。
+
+### 4. 公開 Demo 不等於開放 Super Admin
+
+Showcase 角色具備完整展示所需權限，但不是 Super Admin。Demo guard 會保護系統預置玩家、目錄、展示帳號與系統角色，並限制訪客建立資源的數量；自訂角色即使取得全部 permission，也不能繞過這些保護。Demo 資料與開發資料使用不同 PostgreSQL volume，並可由 CLI 重置回基準狀態。
+
+## 功能範圍
+
+| 領域 | 功能 |
+| --- | --- |
+| 認證 | 管理員登入、短效 JWT、目前管理員與有效 permission 查詢、Demo 一鍵登入 |
+| 管理員與 RBAC | 管理員 CRUD、角色 CRUD、permission 目錄、角色權限整組更新、管理員角色指派 |
+| 玩家 | 建立、搜尋、篩選、排序、分頁、Email 更新、停權／解除停權、刪除 |
+| 目錄 | 道具與貨幣定義 CRUD、啟用狀態、道具堆疊規則 |
+| 玩家資產 | 背包查詢與發放／移除／調整、貨幣餘額與發放／扣除／調整、交易歷史 |
+| 稽核 | 操作與安全事件查詢、篩選、append-only 保護 |
+| 營運筆記 | 以 Document API 保存營運筆記，並受 RBAC 與 Demo guard 保護 |
+| Demo | 合成玩家與資產、Showcase／Viewer 一鍵登入、系統預置保護、建立上限、資料重置 |
+
+## 技術棧
+
+| 類別 | 技術 |
+| --- | --- |
+| 語言 | Python 3.10+（Docker image 使用 Python 3.12） |
+| API | FastAPI、Pydantic 2、Uvicorn |
+| ORM／資料庫 | SQLAlchemy 2.x、PostgreSQL 16、psycopg 3 |
+| Migration | Alembic |
+| 認證 | PyJWT、Argon2（pwdlib） |
+| 容器 | Docker、Docker Compose |
+| 測試與品質 | pytest、httpx、Ruff |
+
+## 系統架構
+
+```mermaid
+flowchart LR
+    Client["React 管理後台 / API Client"] -->|"HTTPS / JSON"| API["FastAPI"]
+    API --> Auth["JWT 認證"]
+    Auth --> RBAC["RBAC 授權<br/>每次 request 查 DB"]
+    RBAC --> Service["Domain Services<br/>業務規則與 audit log"]
+    Service --> Session["SQLAlchemy Session<br/>request transaction"]
+    Session --> DB[("PostgreSQL 16")]
+    DB --> Ledger["餘額 + append-only 流水"]
+    DB --> Audit["Audit Log"]
 ```
 
-API 容器會先執行 `alembic upgrade head`，成功後再啟動 Uvicorn。Compose 保留 PostgreSQL 主機連接埠 `5432`、API `8000` 和 `postgres_data` Volume。
+```text
+app/
+├── main.py                 # FastAPI 組裝、middleware、例外處理、health check
+├── database.py             # Engine、Session 與 request transaction 邊界
+├── dependencies.py         # 目前管理員、permission dependency、audit context
+├── security.py             # Argon2 密碼雜湊與 JWT
+├── rbac.py                 # Permission 目錄與系統角色定義
+├── demo.py                 # Demo seed、展示帳號與資料重置
+├── demo_guard.py           # 系統預置資料保護與訪客建立上限
+├── routers/                # Auth、Admin、Player、Role、Permission、Audit API
+├── services/               # 共用業務邏輯
+├── domains/
+│   ├── item_catalog/       # 道具目錄
+│   ├── currency_catalog/   # 貨幣目錄
+│   ├── player_inventory/   # 玩家背包與道具流水
+│   └── player_currency/    # 玩家貨幣餘額與貨幣流水
+└── synthetic_data/         # 可重現的合成展示資料生成器
 
-- Swagger UI：<http://localhost:8000/docs>
-- Health（同時檢查 DB 連線）：<http://localhost:8000/health>
+migrations/                 # Alembic schema 版本
+tests/                      # API、RBAC、資產、Demo、migration 與併發測試
+```
+
+## 快速啟動：開發環境
+
+需求：Docker 與 Docker Compose。
+
+```bash
+cp .env.example .env
+```
+
+編輯 `.env`，至少將 `JWT_SECRET_KEY` 改為 32 字元以上的隨機值；不要把 `.env` 提交到 Git。可用下列指令產生隨機值：
+
+```bash
+python -c "import secrets; print(secrets.token_urlsafe(48))"
+```
+
+啟動 API 與 PostgreSQL：
+
+```bash
+docker compose up -d --build
+docker compose ps
+curl http://127.0.0.1:8000/health
+```
+
+API 容器會等待 PostgreSQL health check 通過，執行 `alembic upgrade head`，成功後才啟動 Uvicorn。
+
+- Swagger UI：<http://127.0.0.1:8000/docs>
+- Health check：<http://127.0.0.1:8000/health>
+- API base path：`/api/v1`
+- 開發 DB 只綁定本機 `127.0.0.1:5434`
+
+第一次使用時，建立管理員、初始化 RBAC，並將該管理員設為 Super Admin：
+
+```bash
+docker compose exec api python -m app.cli create-admin
+docker compose exec api python -m app.cli seed-rbac
+docker compose exec api python -m app.cli bootstrap-super-admin <username>
+```
+
+Super Admin 只能透過 CLI 初始化，不能由 HTTP API 指派或移除。
+
+## 快速啟動：公開展示 Demo
+
+Demo 使用獨立的 PostgreSQL volume 與合成資料，不連接開發資料庫。
+
+```bash
+cp .env.demo.example .env.demo
+```
+
+編輯 `.env.demo`，將 DB 密碼與 `JWT_SECRET_KEY` 改為 Demo 專用隨機值。Windows 也可使用專案提供的 `scripts/setup_demo_env.ps1` 產生本機 Demo 環境檔；腳本不會覆蓋既有 `.env.demo`。
+
+```bash
+docker compose --env-file .env.demo -f compose.demo.yaml up -d --build
+docker compose --env-file .env.demo -f compose.demo.yaml exec api python -m app.cli seed-demo
+docker compose --env-file .env.demo -f compose.demo.yaml exec api python -m app.cli create-showcase-admin
+docker compose --env-file .env.demo -f compose.demo.yaml exec api python -m app.cli create-viewer-admin
+docker compose --env-file .env.demo -f compose.demo.yaml exec api python -m app.cli reset-demo-data --confirm-demo-reset
+curl http://127.0.0.1:8001/health
+```
+
+一鍵登入範例：
+
+```bash
+curl -X POST http://127.0.0.1:8001/api/v1/auth/demo-login \
+  -H "Content-Type: application/json" \
+  -d '{"account":"showcase"}'
+```
+
+`account` 可為 `showcase` 或 `viewer`。此 endpoint 只在正確設定的 Demo 環境啟用；一般環境或展示帳號設定不完整時回傳 `404`，超過速率限制時回傳 `429`。前端不需要保存 Demo 密碼。
+
+完整部署、重置與反向代理注意事項請見 [公開作品集 Demo 環境](DEMO_DEPLOYMENT.zh-TW.md)。
+
+## API 概覽
+
+除 `/health`、一般登入與 Demo 環境的一鍵登入外，API 都需要：
+
+```http
+Authorization: Bearer <access_token>
+```
+
+| 資源 | 主要 endpoints |
+| --- | --- |
+| 認證 | `POST /api/v1/auth/login`、`POST /api/v1/auth/demo-login`、`GET /api/v1/auth/me` |
+| 管理員 | `POST/GET /api/v1/admin-users`、`GET/PUT/DELETE /api/v1/admin-users/{id}` |
+| 管理員角色 | `GET /api/v1/admin-users/{id}/roles`、`POST/DELETE /api/v1/admin-users/{id}/roles/{role_id}` |
+| 角色與權限 | `GET/POST /api/v1/roles`、`GET/PUT/DELETE /api/v1/roles/{id}`、`GET/PUT /api/v1/roles/{id}/permissions`、`GET /api/v1/permissions` |
+| 玩家 | `POST/GET /api/v1/players`、`GET/PUT/DELETE /api/v1/players/{id}`、`POST /api/v1/players/{id}/ban`、`POST /api/v1/players/{id}/unban` |
+| 道具目錄 | `GET/POST /api/v1/items`、`GET/PUT/DELETE /api/v1/items/{item_id}` |
+| 貨幣目錄 | `GET/POST /api/v1/currencies`、`GET/PUT/DELETE /api/v1/currencies/{currency_id}` |
+| 玩家背包 | `GET /api/v1/players/{player_id}/inventory`、`GET /api/v1/players/{player_id}/inventory/history`、`POST /api/v1/players/{player_id}/inventory/items/{item_id}/grant|remove|adjust` |
+| 玩家貨幣 | `GET /api/v1/players/{player_id}/currencies`、`GET /api/v1/players/{player_id}/currency-transactions`、`POST /api/v1/players/{player_id}/currencies/{currency_id}/grant|consume|adjust` |
+| 稽核紀錄 | `GET /api/v1/audit-logs`、`GET /api/v1/audit-logs/{log_id}` |
+| 營運筆記 | `POST/GET /api/v1/documents`、`GET/PATCH/DELETE /api/v1/documents/{id}` |
+
+完整 request／response schema、狀態碼與權限需求以 Swagger UI 為準。
+
+### 資產異動範例
+
+```http
+POST /api/v1/players/{player_id}/currencies/{currency_id}/grant
+Authorization: Bearer <access_token>
+Content-Type: application/json
+
+{
+  "operation_id": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+  "amount": 100,
+  "reason": "活動補償"
+}
+```
+
+Client 在網路逾時或不確定是否成功時，應以相同 `operation_id` 與相同內容重送；後端會回傳原交易結果，不會再次發放。
+
+## 安全設計
+
+- 管理員密碼以 Argon2 雜湊保存，API 不回傳密碼雜湊。
+- 沒有公開註冊 API；管理員由既有授權管理員或 CLI 建立。
+- Access token 預設 30 分鐘；JWT secret 只由環境變數提供。
+- Permission 每次 request 即時查詢資料庫，權限撤銷立即生效。
+- 系統角色不能透過 API 修改或刪除；管理員不能修改自己的角色，也不能修改已指派給自己的自訂角色權限。
+- Audit log 快照使用欄位白名單，不保存密碼或 token。
+- Demo 環境使用獨立資料庫、合成資料、展示帳號保護、建立上限與一鍵登入速率限制；公開 audit API 不回傳訪客 IP 與 User-Agent。
+- 公開部署應由 HTTPS 反向代理對外提供服務，不公開 PostgreSQL port，也不公開 Super Admin 帳密。
+
+## 測試
+
+安裝開發相依套件後執行：
+
+```bash
+python -m pip install -e . pytest httpx ruff
+python -m pytest -q
+python -m ruff check .
+```
+
+一般 API 測試透過 FastAPI dependency override 使用 SQLite in-memory 資料庫，不會連接開發 PostgreSQL。PostgreSQL 併發測試需要另外設定名稱以 `_test` 結尾的專用測試資料庫；未設定時會略過。
+
+2026-12-28 本機驗證：
+
+```text
+102 passed, 2 skipped, 4 subtests passed
+Ruff: All checks passed
+```
 
 ## 本機 Python 開發
 
-先準備 PostgreSQL，複製 `.env.example` 為 `.env`，設定隨機 `JWT_SECRET_KEY`，確認 `DATABASE_URL` 指向本機資料庫，再執行：
+若不使用 Docker 啟動 API，請先準備 PostgreSQL，複製 `.env.example` 為 `.env` 並設定 `DATABASE_URL` 與 `JWT_SECRET_KEY`：
 
-```powershell
-py -3 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -e .
-.\.venv\Scripts\alembic.exe upgrade head
-.\.venv\Scripts\python.exe -m app.cli create-admin
-.\.venv\Scripts\python.exe -m app.cli seed-rbac
-$username = Read-Host "剛建立的管理員 username"
-.\.venv\Scripts\python.exe -m app.cli bootstrap-super-admin "$username"
-.\.venv\Scripts\python.exe -m uvicorn app.main:app --reload
-```
-
-也可安裝 uv 後執行 `uv sync`、`uv run alembic upgrade head`、`uv run uvicorn app.main:app --reload`。
-
-## API
-
-所有 API 使用 `/api/v1` 前綴。建立/更新資料請查看 `/docs` 的 Pydantic Schema。
-
-| 資源 | Methods / Paths |
-| --- | --- |
-| 文件（既有） | `POST/GET /documents`、`GET/PATCH/DELETE /documents/{id}` |
-| 管理員 | `POST/GET /admin-users`、`GET/PUT/DELETE /admin-users/{id}` |
-| 玩家 | `POST/GET /players`、`GET/PUT/DELETE /players/{id}`、`POST /players/{id}/ban|unban` |
-| 角色 | `GET/POST /roles`、`GET/PUT/DELETE /roles/{id}`、`GET/PUT /roles/{id}/permissions` |
-| 權限目錄 | `GET /permissions` |
-| 管理員角色 | `GET /admin-users/{id}/roles`、`POST/DELETE /admin-users/{id}/roles/{role_id}` |
-| 驗證 | `POST /auth/login`、`GET /auth/me`、Demo 專用 `POST /auth/demo-login` |
-
-管理員與玩家列表皆回傳 `items/page/page_size/total/pages`。玩家列表可用 `page`、`page_size`（最大 100）、`keyword`、`status`、`level`、`sort_by=created_at|updated_at|level`、`sort_order=asc|desc`。玩家資料更新 API 只允許修改 Email；nickname、level、status、player_code 等遊戲擁有欄位不可透過此 API 修改。
-
-狀態碼：新增 201、查詢/更新 200、刪除 204、無效更新/資源不存在/重複唯一欄位分別為 400/404/409、Schema 驗證失敗 422；資料庫錯誤回傳不含內部細節的 500。
-
-除 `/api/v1/auth/login`、Demo 環境的 `/api/v1/auth/demo-login` 和 `/health` 外，API 都需要 `Authorization: Bearer <access_token>`。`GET /api/v1/auth/me` 回傳目前管理員與有效 Permission Codes。登入採 JSON `{ "username": "...", "password": "..." }`，Access Token 預設 30 分鐘。管理員密碼最少 12 字元，由 Argon2 雜湊後儲存；AdminUser API 可建立管理員或更新密碼，但不會回傳雜湊欄位。沒有公開註冊 API。
-
-通過登入後仍需符合端點所需 Permission，否則回 403。Super Admin、Operator、Viewer 為不可透過 API 變更的系統角色；Super Admin 初始化只透過 CLI，管理員不能修改自己的角色或自己所屬自訂角色的權限。詳見下方 RBAC 初始化指令。
-
-### 公開作品集 Demo
-
-公開展示使用獨立 PostgreSQL Volume，不連接開發資料庫。訪客可一鍵以 Demo Showcase 完整體驗主要功能，或以 Viewer 查看低權限差異；種子資料與受保護帳號由後端 Demo guard 保護，不能被訪客刪除或改壞。訪客共用合成資料，Demo Audit Log 隱藏 IP 與 User-Agent，且會定期重置。建立、部署與重置步驟請見[公開作品集 Demo 環境](DEMO_DEPLOYMENT.zh-TW.md)。
-
-### 建立或重設管理員密碼
-
-完整步驟請見[建立第一個管理員帳號](docs/CREATE_FIRST_ADMIN.zh-TW.md)。
-
-初次部署（或新增管理員）：
-
-```powershell
-.\.venv\Scripts\python.exe -m app.cli create-admin
-```
-
-Migration 前已存在的管理員會保留，但密碼欄位為空且無法登入。逐一設定其密碼：
-
-```powershell
-.\.venv\Scripts\python.exe -m app.cli set-admin-password YOUR_USERNAME
-```
-
-CLI 會隱藏輸入密碼並要求確認，不會輸出密碼。Compose 使用同一組 CLI 時請先執行 `docker compose exec api python -m app.cli create-admin`（已啟動容器且 migration 完成後）。
-
-Swagger：開啟 `/docs`，先用 `POST /api/v1/auth/login` 取得 `access_token`，按 **Authorize** 輸入 token（不需自行加 `Bearer ` 前綴），再呼叫受保護 API。
-
-## Migration
-
-```powershell
-alembic current
+```bash
+python -m venv .venv
+# Windows: .venv\Scripts\activate
+# macOS/Linux: source .venv/bin/activate
+python -m pip install -e . pytest httpx ruff
 alembic upgrade head
-alembic downgrade 20261209_01  # 移除 AdminUser/Player，保留舊文件表
-alembic upgrade head
+python -m app.cli create-admin
+python -m app.cli seed-rbac
+python -m app.cli bootstrap-super-admin <username>
+uvicorn app.main:app --reload
 ```
 
-Phase 2A 新增 `20261210_03`，只在既有 `admin_users` 上新增 nullable `hashed_password`。升級保留所有現有管理員；降級會移除該欄位（包含已設定的雜湊），但不刪管理員資料。不要在正式資料庫上為了測試執行 downgrade。
+## 專案邊界與已知限制
 
-Phase 2B 新增 `20261213_04`，建立 Role、Permission 與兩張多對多關聯表。套用 migration 後，建立第一個管理員並初始化權限：
+這是作品集與後台設計驗證專案，不是已承載真實玩家流量的 production 遊戲服務。目前刻意不包含：
 
-```powershell
-.\.venv\Scripts\python.exe -m app.cli create-admin
-.\.venv\Scripts\python.exe -m app.cli seed-rbac
-$username = Read-Host "剛建立的管理員 username"
-.\.venv\Scripts\python.exe -m app.cli bootstrap-super-admin "$username"
-```
+- 遊戲即時連線、配對、戰鬥或玩家登入服務
+- Refresh token、token revocation list 與一般登入速率限制
+- 背景工作佇列、快取層、分散式鎖或多實例協調
+- 訪客專屬 tenant／sandbox；公開 Demo 使用共用合成資料並定期重置
+- 完整監控、告警與負載測試報告
 
-`seed-rbac` 可重複執行，會建立/修復權限目錄及三個系統角色的預設權限；`bootstrap-super-admin` 只接受一個既有管理員，重複指定同一帳號安全成功，指定其他帳號則拒絕。HTTP API 不允許指派或移除 Super Admin。系統角色不能透過 API 修改或刪除；請用自訂角色調整權限。
+Demo 一鍵登入的速率限制目前保存在單一 API process 內；若未來擴展為多實例，應在反向代理或共享儲存層再加一層限制。正式環境也應補上 HTTPS、secret 管理、備份／還原演練、log 集中管理與部署健康檢查。
 
-RBAC API：`/api/v1/roles` 管理自訂角色，`/api/v1/permissions` 查詢權限目錄，`/api/v1/admin-users/{id}/roles` 查詢角色，並以 `POST/DELETE /api/v1/admin-users/{id}/roles/{role_id}` 指派/移除非系統角色。角色權限使用 `GET/PUT /api/v1/roles/{id}/permissions` 查詢及整組更新。管理員不能修改自己的角色指派，也不能修改已指派給自己的自訂角色權限。
+## 相關文件
 
-第一個基線 Migration 會在乾淨資料庫建立舊 `documents` 表；若原表已存在則保留其資料。第二個 Migration 建立 `admin_users` 和 `players`。啟動時不會自動 drop/recreate 表。
+- [公開作品集 Demo 環境](DEMO_DEPLOYMENT.zh-TW.md)
+- [前端 API 契約](FRONTEND_API_CONTRACT.zh-TW.md)
+- [建立第一個管理員帳號](docs/CREATE_FIRST_ADMIN.zh-TW.md)
+- [安裝與驗證說明](SETUP_AND_VERIFICATION.zh-TW.md)
 
-## 測試與品質檢查
+## License
 
-```powershell
-pytest -q
-ruff check .
-ruff format --check .
-```
-
-API 測試透過 FastAPI dependency override 使用 SQLite 記憶體資料庫，每個測試獨立建表並在結束後清理；Migration 測試使用 pytest 臨時目錄中的獨立 SQLite 檔案。兩者都不會碰開發 PostgreSQL。
-
-## VS Code 中斷點除錯
-
-專案提供 `.vscode/settings.json` 和 `.vscode/launch.json`。請安裝/啟用 Microsoft Python 與 Python Debugger 擴充功能，並確認 VS Code 選用 `.venv\Scripts\python.exe`。
-
-1. 確認 PostgreSQL 已啟動、`.env` 指向正確 DB；執行 `alembic upgrade head` 套用尚未執行的 Migration。
-2. 在程式碼行號左側點一下設定中斷點。
-3. 開啟 **Run and Debug**，選擇 **FastAPI: Debug API** 後按 **F5**。API 會在 `127.0.0.1:8000` 由 debugger 啟動；若已有 API 佔用 8000，請先停止該程序。此設定不啟用自動重載，以確保中斷點附加於正在除錯的程序。
-4. 測試可選 **Pytest: Debug Current File** 或 **Pytest: Debug All**。測試設定固定使用 `DATABASE_URL=sqlite://`，不會連到 `.env` 的開發 PostgreSQL。
-
-JWT 是短效、無 refresh token 的 Bearer Access Token；目前沒有登入速率限制或 Token 撤銷清單。Permission 每次請求都由資料庫即時查詢，變更角色指派或自訂角色權限會立即生效。變更 JWT secret 會使既有 Token 全部失效。正式環境需妥善保管隨機 JWT secret、限制 API 網路存取並使用 HTTPS。
-
-## Phase 2C：Audit Log
-
-- Migration `20261213_05` 建立 `audit_logs`，在 PostgreSQL 使用 JSONB 保存快照，並建立查詢索引及阻擋 UPDATE/DELETE 的資料庫 Trigger。執行 `alembic upgrade head` 套用；不要在使用中的資料庫降級。
-- Migration 後重新執行 `python -m app.cli seed-rbac`，加入 `audit_log:read`。Seed 可重複執行，會更新內建 Super Admin 的 Permission 集合，不會把角色指派給任何帳號。
-- 唯讀 API：`GET /api/v1/audit-logs` 和 `GET /api/v1/audit-logs/{log_id}`，都需要 `audit_log:read`。列表可用 `page`、`page_size`（最大 100）、`actor_id`、`action`、`resource_type`、`resource_id`、`status`、`created_after`、`created_before` 篩選。
-- AdminUser、Player、Role、角色 Permission、管理員角色指派及 Document 的成功異動，會與稽核紀錄在同一個交易提交。登入失敗、401 和 403 使用獨立交易，避免被請求交易的 rollback 一併取消。
-- 快照使用各資源欄位白名單並過濾認證資訊。actor ID 不設外鍵，刪除管理員後仍保留稽核歷史；沒有稽核紀錄的更新或刪除 API。
-## Phase 3A：Player Management
-
-- Migration `20261213_06` 在既有 `players` 表新增 nullable 的 `banned_at`、`ban_reason`、`banned_by`，並加上管理列表索引。既有玩家資料保留；歷史上已是 banned 的玩家不會被填入虛構原因。
-- 套用 Migration 後執行 `python -m app.cli seed-rbac`，以冪等方式新增 `player:ban` 和 `player:unban` 權限。
-- `GET /api/v1/players` 支援 `player_id`、keyword、status、level、註冊時間區間、分頁，以及 `created_at`、`updated_at`、`level` 排序。回應保留 `pages` 並新增相同值的 `total_pages`。
-- `POST /api/v1/players/{id}/ban` 和 `/unban` 要求原因，分別需要 `player:ban`、`player:unban`。玩家 `PUT` Route 只允許修改 Email；nickname、level 等遊戲擁有欄位仍不可透過管理 API 修改。
-- API 請求在認證及授權查詢前開啟單一 Transaction；所有業務 Service 和成功 AuditLog 共用該交易。Service 只 flush，不 commit；請求成功時由 `get_db` 統一提交，例外則 rollback。安全事件仍以獨立交易保存。
-
-## Game Catalog：Item 與 Currency Definitions
-
-- Migration `20261214_07` 新增 `item_definitions` 與 `currency_definitions`，各自有 UUID、唯一且穩定的 `code`、`name`、`description`、`is_active` 及建立/更新時間。Migration `20261215_08` 為 Item 加入 `is_stackable` 和 `max_stack`（預設 9999；不可堆疊時固定為 1）。這些是共用定義資料，不包含玩家持有數量或餘額。
-- `GET/POST /api/v1/items`、`GET/PUT/DELETE /api/v1/items/{item_id}` 管理 Item Catalog；Currency 對應 `/api/v1/currencies` 與 `{currency_id}`。
-- 每個領域使用獨立的 `app/domains/item_catalog` 和 `app/domains/currency_catalog` package。兩者共用現有 JWT、RBAC、Audit Logging 與 request transaction；成功異動與 Audit Log 同交易提交。
-- Permission 分別為 `item:read/create/update/delete` 與 `currency:read/create/update/delete`。新 Permission 由 `python -m app.cli seed-rbac` 冪等建立；預設只包含於 Super Admin，不自動授予 Operator 或 Viewer。
-- Item/Currency `code` 建立後不可透過 Update 修改。未來其他領域需要引用定義時，應建立明確關聯；如已被引用，應透過外鍵限制刪除。
-
-## Phase 3C：Player Inventory
-
-- Migration `20261215_08` 建立 `player_inventory` 與 `inventory_transactions`；既有 Item 會回填為可堆疊且 `max_stack=9999`。
-- 每個 `player_inventory` row 代表一個堆疊；堆疊唯一鍵為 `(player_id, item_id, stack_index)`。操作數量上限為每次 10000；發放先填既有堆疊，再建立新堆疊。不可堆疊道具每列數量為 1。
-- API：`GET /api/v1/players/{player_id}/inventory`、`GET .../inventory/items/{item_id}`、`GET .../inventory/history`，以及 `POST .../items/{item_id}/grant|remove|adjust`。操作需要 `operation_id` 和 `reason`；相同操作 ID 與內容重送會回傳原流水，不會重複異動。
-- Permission：`inventory:read`、`inventory:grant`、`inventory:remove`、`inventory:adjust`。Seed 後預設只授予 Super Admin。
-- 玩家列、道具列和背包堆疊以 PostgreSQL `SELECT FOR UPDATE` 序列化操作；背包變更、InventoryTransaction 流水及 Audit Log 共用 Request Transaction。InventoryTransaction 沒有一般更新/刪除 API，PostgreSQL Migration 另加 append-only Trigger。
-- 使用 `INVENTORY_TEST_DATABASE_URL` 可啟用 PostgreSQL 併發測試；只接受名稱以 `_test` 結尾的專用測試資料庫，並在隔離 Schema 中執行。
-
-## Phase 3D：Player Currency
-
-- Migration `20261215_09` 新增 `player_currencies` 餘額表與 append-only `currency_transactions` 流水表。每組玩家/貨幣最多一筆餘額；餘額與金額 delta 使用非負約束及 BIGINT 整數儲存。Currency Definition 沒有精度欄位，本階段不使用浮點數。
-- API：`GET /api/v1/players/{player_id}/currencies`、`GET .../currencies/{currency_id}`、`POST .../currencies/{currency_id}/grant|consume|adjust`、`GET .../currency-transactions`。單筆查詢與列表將尚未建立的餘額呈現為 0；列表含全部 Currency Definitions。
-- 每個異動要求 UUID `operation_id` 與原因。完全相同的重送回傳既有流水；同 ID 不同內容回傳 409。grant/consume 的 amount 必須為正整數；adjust 使用非零正負 `amount_delta`。
-- 變更只允許 active 玩家；增加貨幣只允許 active Currency Definition，已停用貨幣仍可扣除既有餘額。玩家列鎖定序列化同一玩家異動，也保護首次建立餘額列的競態。
-- `PlayerCurrency`、`CurrencyTransaction` 與 Audit Log 在同一個 Request Transaction 提交；Audit Log 只記允許欄位。Permission：`player_currency:read/grant/consume/adjust`、`currency_transaction:read`，冪等 seed 建立後只自動授予 Super Admin。PostgreSQL Migration 對流水表安裝阻止 UPDATE/DELETE 的 Trigger。
-- `CURRENCY_TEST_DATABASE_URL` 可啟用 PostgreSQL 專用併發測試，只接受名稱以 `_test` 結尾的資料庫，並在獨立 Schema 執行。
-
-## Phase 3E：Synthetic Game Data
-
-- 透過私有 CLI `python -m app.synthetic_data.cli` 生成，不新增公開 API。只使用既有 active Item/Currency Definitions，不建立或修改 Catalog。
-- 執行前必須設定 `APP_ENV=development` 或 `test`，並設 `SYNTHETIC_DATA_ENABLED=true`；專用展示環境可用 `APP_ENV=demo`、`DEMO_MODE=true` 明確啟用。預設環境為 production 且功能關閉。Production/其他環境會在連接資料庫前拒絕執行。
-- 在專案 `.venv` 執行範例：`python -m app.synthetic_data.cli --players 100 --seed 42 --dataset-key demo-2026-01 --as-of 2026-12-15T00:00:00Z --dry-run`。確認後移除 `--dry-run` 寫入。固定 `seed`、`dataset-key`、`as-of` 可重現玩家、資產、交易 ID 與歷史時間。
-- 同一 dataset key 已存在時拒絕重跑；需用新 key 建立另一組資料。Inventory/Currency/Audit 歷史具 append-only 保護，因此不提供資料列清理或覆寫；要清除整組資料請使用專用、可丟棄的開發/測試資料庫並整體重建，不能在共用資料庫中繞過 Trigger。
-- 生成流程透過既有資產 Service 寫入資產、交易流水與 system Audit Log，並在一個 Database Transaction 一起提交；發生錯誤時整批 rollback。
-- 測試：`pytest tests/synthetic_data -q`；不需要 Migration 或新增資料表。
+本專案目前未宣告開源授權。未經作者同意，請勿將程式碼用於商業用途。
