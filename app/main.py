@@ -22,7 +22,7 @@ from app.routes import router
 from app.schemas import ErrorResponse
 from app.services.audit_logs import AuditLogWriteError, log_security_failure_safely
 
-app = FastAPI(title="Game Management API", version="0.1.0")
+app = FastAPI(title="Game Management API", version="0.2.0")
 app.include_router(router, prefix="/api/v1")
 app.include_router(auth.router, prefix="/api/v1")
 app.include_router(admin_users.router, prefix="/api/v1")
