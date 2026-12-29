@@ -257,12 +257,12 @@ uvicorn app.main:app --reload
 這是作品集與後台設計驗證專案，不是已承載真實玩家流量的 production 遊戲服務。目前刻意不包含：
 
 - 遊戲即時連線、配對、戰鬥或玩家登入服務
-- Refresh token、token revocation list 與一般登入速率限制
+- Refresh token 與 token revocation list
 - 背景工作佇列、快取層、分散式鎖或多實例協調
 - 訪客專屬 tenant／sandbox；公開 Demo 使用共用合成資料並定期重置
 - 完整監控、告警與負載測試報告
 
-Demo 一鍵登入的速率限制目前保存在單一 API process 內；若未來擴展為多實例，應在反向代理或共享儲存層再加一層限制。正式環境也應補上 HTTPS、secret 管理、備份／還原演練、log 集中管理與部署健康檢查。
+一般登入（預設每 IP＋帳號 10 次／60 秒）與 Demo 一鍵登入的速率限制目前保存在單一 API process 內；若未來擴展為多實例，應在反向代理或共享儲存層再加一層限制。公開部署經反向代理時，須把代理的 IP／網段設進 `TRUSTED_PROXY_IPS`，API 才會信任 `X-Forwarded-For` 取得真實訪客 IP；未設定時一律忽略轉發標頭，避免偽造。正式環境也應補上 HTTPS、secret 管理、備份／還原演練、log 集中管理與部署健康檢查。
 
 ## 相關文件
 

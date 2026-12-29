@@ -9,7 +9,7 @@ class CurrencyCreate(BaseModel):
 
     code: str = Field(min_length=1, max_length=100)
     name: str = Field(min_length=1, max_length=120)
-    description: str | None = None
+    description: str | None = Field(default=None, max_length=1_000)
 
     @field_validator("code", "name")
     @classmethod
@@ -24,7 +24,7 @@ class CurrencyUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: str | None = Field(default=None, min_length=1, max_length=120)
-    description: str | None = None
+    description: str | None = Field(default=None, max_length=1_000)
     is_active: bool | None = None
 
     @field_validator("name", "is_active")

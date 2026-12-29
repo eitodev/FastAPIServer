@@ -9,7 +9,7 @@ class ItemCreate(BaseModel):
 
     code: str = Field(min_length=1, max_length=100)
     name: str = Field(min_length=1, max_length=120)
-    description: str | None = None
+    description: str | None = Field(default=None, max_length=1_000)
     is_stackable: bool = True
     max_stack: int = Field(default=9999, ge=1, le=2_147_483_647)
 
@@ -40,7 +40,7 @@ class ItemUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: str | None = Field(default=None, min_length=1, max_length=120)
-    description: str | None = None
+    description: str | None = Field(default=None, max_length=1_000)
     is_active: bool | None = None
     is_stackable: bool | None = None
     max_stack: int | None = Field(default=None, ge=1, le=2_147_483_647)

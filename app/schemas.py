@@ -16,12 +16,12 @@ from pydantic import (
 
 class DocumentCreate(BaseModel):
     title: str = Field(min_length=1, max_length=200)
-    content: str = Field(min_length=1)
+    content: str = Field(min_length=1, max_length=10_000)
 
 
 class DocumentUpdate(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=200)
-    content: str | None = Field(default=None, min_length=1)
+    content: str | None = Field(default=None, min_length=1, max_length=10_000)
 
 
 class DocumentResponse(BaseModel):
@@ -131,7 +131,7 @@ class PermissionResponse(BaseModel):
 
 class RoleCreate(BaseModel):
     name: str = Field(min_length=1, max_length=100)
-    description: str | None = None
+    description: str | None = Field(default=None, max_length=1_000)
 
     @field_validator("name")
     @classmethod
@@ -144,7 +144,7 @@ class RoleCreate(BaseModel):
 
 class RoleUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=100)
-    description: str | None = None
+    description: str | None = Field(default=None, max_length=1_000)
 
     @field_validator("name")
     @classmethod
@@ -158,7 +158,7 @@ class RoleUpdate(BaseModel):
 
 
 class RolePermissionsUpdate(BaseModel):
-    permission_ids: list[UUID]
+    permission_ids: list[UUID] = Field(max_length=100)
 
 
 class RoleResponse(BaseModel):
