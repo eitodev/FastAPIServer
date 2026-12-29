@@ -1,6 +1,6 @@
 [project]
 name = "game-management-api"
-version = "0.1.0"
+version = "0.2.0"
 description = "FastAPI game management API backed by PostgreSQL"
 requires-python = ">=3.10"
 dependencies = [
