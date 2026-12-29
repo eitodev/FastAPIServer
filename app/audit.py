@@ -3,6 +3,7 @@ from uuid import UUID, uuid4
 
 from fastapi import Request
 
+from app.client_ip import get_client_ip
 from app.models import AdminUser
 
 
@@ -23,12 +24,12 @@ def make_audit_context(
     if not isinstance(request_id, UUID):
         request_id = uuid4()
         request.state.request_id = request_id
-    client_ip = request.client.host if request.client else None
+    client_ip = get_client_ip(request)
     user_agent = request.headers.get("user-agent")
     return AuditContext(
         actor_type=actor_type or ("admin" if actor else "system"),
         actor_id=actor.id if actor else None,
         request_id=request_id,
-        ip_address=client_ip[:45] if client_ip else None,
+        ip_address=client_ip[:45] if client_ip != "unknown" else None,
         user_agent=user_agent[:512] if user_agent else None,
     )

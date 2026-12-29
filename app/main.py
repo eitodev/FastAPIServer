@@ -91,6 +91,12 @@ def http_exception_handler(request: Request, exc: StarletteHTTPException) -> JSO
             getattr(request.state, "audit_action", "auth.authorization_failure"),
             getattr(request.state, "audit_reason", "permission_denied"),
         )
+    elif exc.status_code == 429:
+        _record_security_failure(
+            request,
+            getattr(request.state, "audit_action", "auth.rate_limit"),
+            getattr(request.state, "audit_reason", "rate_limited"),
+        )
     return JSONResponse(
         status_code=exc.status_code,
         content={"detail": exc.detail},

@@ -5,6 +5,9 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 MAX_OPERATION_QUANTITY = 10_000
+# Non-stackable items create one inventory row per unit, so positive
+# operations are capped far lower in the service layer.
+MAX_NON_STACKABLE_GRANT_QUANTITY = 100
 
 
 class _QuantityOperation(BaseModel):

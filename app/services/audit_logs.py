@@ -80,6 +80,7 @@ SAFE_SECURITY_REASONS = frozenset(
         "admin_not_found",
         "permission_denied",
         "login_succeeded",
+        "rate_limited",
     }
 )
 
