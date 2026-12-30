@@ -6,7 +6,7 @@
 
 本專案以 **FastAPI + SQLAlchemy 2.x + PostgreSQL 16** 建置，處理管理員權限、玩家管理、道具／貨幣目錄、玩家背包與貨幣餘額，以及不可竄改的資產交易流水。它不是遊戲即時伺服器，而是營運人員使用的管理後台；設計重點放在「資產不能重複發放、權限變更要立即生效、每次異動都要能追溯」。
 
-> 公開 Demo 連結將於部署完成後補上。前端 Repository：[GameManagementFrontend](https://github.com/eitodev/GameManagementFrontend)（React 管理後台，串接本 API）。
+> **公開 Demo：[demo.eitodev.com](https://demo.eitodev.com)**（Showcase 完整體驗／Viewer 低權限，一鍵登入；每日重置）。前端 Repository：[GameManagementFrontend](https://github.com/eitodev/GameManagementFrontend)（React 管理後台，串接本 API）。
 
 ## 專案重點
 
