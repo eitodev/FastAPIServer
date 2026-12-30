@@ -18,11 +18,11 @@ from app.exceptions import (
     TransactionCommitError,
 )
 from app.routers import admin_users, audit_logs, auth, permissions, players, roles
-from app.routes import router
+from app.routers.documents import router
 from app.schemas import ErrorResponse
 from app.services.audit_logs import AuditLogWriteError, log_security_failure_safely
 
-app = FastAPI(title="Game Management API", version="0.1.0")
+app = FastAPI(title="Game Management API", version="0.2.0")
 app.include_router(router, prefix="/api/v1")
 app.include_router(auth.router, prefix="/api/v1")
 app.include_router(admin_users.router, prefix="/api/v1")
@@ -90,6 +90,12 @@ def http_exception_handler(request: Request, exc: StarletteHTTPException) -> JSO
             request,
             getattr(request.state, "audit_action", "auth.authorization_failure"),
             getattr(request.state, "audit_reason", "permission_denied"),
+        )
+    elif exc.status_code == 429:
+        _record_security_failure(
+            request,
+            getattr(request.state, "audit_action", "auth.rate_limit"),
+            getattr(request.state, "audit_reason", "rate_limited"),
         )
     return JSONResponse(
         status_code=exc.status_code,

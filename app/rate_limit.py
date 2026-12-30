@@ -32,3 +32,4 @@ class SlidingWindowRateLimiter:
 
 
 demo_login_rate_limiter = SlidingWindowRateLimiter()
+login_rate_limiter = SlidingWindowRateLimiter()

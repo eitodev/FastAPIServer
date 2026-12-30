@@ -61,6 +61,12 @@ def update_admin_user(
 ) -> AdminUser:
     user = get_admin_user(db, user_id)
     ensure_not_demo_seed(db, audit, user, "administrator")
+    if any(role.is_system and role.name == "Super Admin" for role in user.roles) and (
+        audit.actor_id != user.id
+    ):
+        raise ForbiddenError(
+            "The Super Admin account can only be updated by the Super Admin themselves."
+        )
     old_values = {"username": user.username, "email": user.email}
     changes = payload.model_dump(exclude_unset=True)
     credential_changed = "password" in changes

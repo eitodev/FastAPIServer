@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from app.audit import AuditContext
 from app.domains.item_catalog.models import ItemDefinition
 from app.domains.player_inventory.models import InventoryTransaction, PlayerInventory
+from app.domains.player_inventory.schemas import MAX_NON_STACKABLE_GRANT_QUANTITY
 from app.exceptions import BadRequestError, ConflictError, NotFoundError
 from app.models import Player
 from app.services.audit_logs import append_business_log
@@ -251,6 +252,14 @@ def _change_inventory(
         return existing
 
     item = _require_item(db, item_id, for_update=True)
+    if (
+        quantity_delta > MAX_NON_STACKABLE_GRANT_QUANTITY
+        and not item.is_stackable
+    ):
+        raise BadRequestError(
+            "Non-stackable items can be granted at most "
+            f"{MAX_NON_STACKABLE_GRANT_QUANTITY} units per operation."
+        )
     if quantity_delta > 0 and not item.is_active:
         raise ConflictError("Inactive items cannot be granted.")
     stacks = _lock_stacks(db, player_id, item_id)

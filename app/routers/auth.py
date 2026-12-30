@@ -2,12 +2,13 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import select
 
 from app.audit import make_audit_context
+from app.client_ip import get_client_ip
 from app.config import settings
 from app.database import DbSession
 from app.demo import is_demo_login_environment
 from app.dependencies import get_current_admin
 from app.models import AdminUser, Permission, Role, admin_user_roles, role_permissions
-from app.rate_limit import demo_login_rate_limiter
+from app.rate_limit import demo_login_rate_limiter, login_rate_limiter
 from app.rbac import SHOWCASE_ROLE_NAME, VIEWER_ROLE_NAME
 from app.schemas import AccessTokenResponse, CurrentAdminResponse, DemoLoginRequest, LoginRequest
 from app.security import DUMMY_PASSWORD_HASH, create_access_token, verify_password
@@ -43,10 +44,30 @@ def get_me(db: DbSession, admin: AdminUser = Depends(get_current_admin)) -> Curr
     )
 
 
-@router.post("/login", response_model=AccessTokenResponse)
+@router.post(
+    "/login",
+    response_model=AccessTokenResponse,
+    responses={429: {"description": "Too many login attempts."}},
+)
 def login(payload: LoginRequest, request: Request, db: DbSession) -> AccessTokenResponse:
     request.state.audit_bind = db.get_bind()
     request.state.audit_context = make_audit_context(request, actor_type="admin")
+    # Count attempts before password verification so the limiter also caps
+    # Argon2 CPU cost. Keyed by client IP + username: one targeted account
+    # cannot be brute-forced, and one abusive IP cannot lock out other users
+    # of a different account from a different address.
+    if not login_rate_limiter.allow(
+        f"{get_client_ip(request)}:{payload.username.strip().casefold()}",
+        limit=settings.login_rate_limit,
+        window_seconds=settings.login_rate_window_seconds,
+    ):
+        request.state.audit_action = "auth.login"
+        request.state.audit_reason = "rate_limited"
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many login attempts. Please try again later.",
+            headers={"Retry-After": str(settings.login_rate_window_seconds)},
+        )
     admin = db.scalar(select(AdminUser).where(AdminUser.username == payload.username))
     candidate_hash = admin.hashed_password if admin else DUMMY_PASSWORD_HASH
     valid = verify_password(payload.password.get_secret_value(), candidate_hash)
@@ -87,7 +108,7 @@ def demo_login(
     if not is_demo_login_environment():
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
 
-    client_ip = request.client.host if request.client else "unknown"
+    client_ip = get_client_ip(request)
     if not demo_login_rate_limiter.allow(
         f"{client_ip}:{payload.account}",
         limit=settings.demo_login_rate_limit,

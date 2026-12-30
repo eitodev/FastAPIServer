@@ -1,0 +1,14 @@
+[Unit]
+Description=Daily reset of public game demo data (04:00 Asia/Taipei)
+
+[Timer]
+# Explicit timezone: fires at 04:00 Taiwan time regardless of the
+# host's configured timezone.
+OnCalendar=*-*-* 04:00:00 Asia/Taipei
+# If the host was off at 04:00, run once at next boot instead of
+# leaving visitor data in place for another day.
+Persistent=true
+Unit=game-demo-reset.service
+
+[Install]
+WantedBy=timers.target

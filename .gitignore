@@ -40,3 +40,8 @@ Thumbs.db
 # Local PostgreSQL development cluster
 .local-postgres-data/
 .local-postgres.log
+
+# Public demo database backups (deploy/backup.sh); dumps may contain
+# demo account data and must never be committed
+backups/
+*.sql.gz

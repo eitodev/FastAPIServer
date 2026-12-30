@@ -1,10 +1,12 @@
 # Game Operations Backend API
 
+[![Backend CI](https://github.com/legeous113101/FastAPIServer/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/legeous113101/FastAPIServer/actions/workflows/ci.yml)
+
 具備 **RBAC、稽核紀錄、資產交易一致性與公開展示防護** 的遊戲營運後台 API。
 
 本專案以 **FastAPI + SQLAlchemy 2.x + PostgreSQL 16** 建置，處理管理員權限、玩家管理、道具／貨幣目錄、玩家背包與貨幣餘額，以及不可竄改的資產交易流水。它不是遊戲即時伺服器，而是營運人員使用的管理後台；設計重點放在「資產不能重複發放、權限變更要立即生效、每次異動都要能追溯」。
 
-<!-- 公開部署完成後，在這裡加入 Demo、操作影片與前端 Repository 連結。 -->
+> 公開 Demo 連結將於部署完成後補上。前端 Repository：[GameManagementFrontend](https://github.com/legeous113101/GameManagementFrontend)（React 管理後台，串接本 API）。
 
 ## 專案重點
 
@@ -77,24 +79,38 @@ flowchart LR
 ```text
 app/
 ├── main.py                 # FastAPI 組裝、middleware、例外處理、health check
+├── config.py               # 環境設定與 placeholder secret 防呆
 ├── database.py             # Engine、Session 與 request transaction 邊界
 ├── dependencies.py         # 目前管理員、permission dependency、audit context
+├── models.py               # 核心功能共用 ORM models（Admin、RBAC、Player、Document、AuditLog）
+├── schemas.py              # 核心功能共用 Pydantic schemas
+├── model_registry.py       # 匯入全部 ORM models，供 Alembic 與 metadata 測試使用
 ├── security.py             # Argon2 密碼雜湊與 JWT
 ├── rbac.py                 # Permission 目錄與系統角色定義
+├── audit.py                # AuditContext（操作者與請求來源快照）
+├── client_ip.py            # 可信代理判斷與真實 client IP 解析
+├── rate_limit.py           # Process 內 sliding-window 登入速率限制
+├── exceptions.py           # 共用業務例外
+├── cli.py                  # 管理員、RBAC、Demo seed／reset 等 CLI
 ├── demo.py                 # Demo seed、展示帳號與資料重置
 ├── demo_guard.py           # 系統預置資料保護與訪客建立上限
-├── routers/                # Auth、Admin、Player、Role、Permission、Audit API
-├── services/               # 共用業務邏輯
-├── domains/
+├── routers/                # 核心功能 API：auth、admin_users、players、roles、permissions、audit_logs、documents（營運筆記）
+├── services/               # 核心功能業務邏輯：admin_users、players、rbac、audit_logs、documents
+├── domains/                # 資產相關 vertical slices，每個 domain 自帶 models／router／schemas／service
 │   ├── item_catalog/       # 道具目錄
 │   ├── currency_catalog/   # 貨幣目錄
 │   ├── player_inventory/   # 玩家背包與道具流水
 │   └── player_currency/    # 玩家貨幣餘額與貨幣流水
-└── synthetic_data/         # 可重現的合成展示資料生成器
+└── synthetic_data/         # 可重現的合成展示資料生成器（cli.py、generator.py）
 
-migrations/                 # Alembic schema 版本
-tests/                      # API、RBAC、資產、Demo、migration 與併發測試
+migrations/                 # Alembic schema 版本（versions/）
+tests/                      # 核心 API、RBAC、Demo、migration 測試，及 domains/、integration/（PostgreSQL 併發）、synthetic_data/
+deploy/                     # 公開部署 Runbook、backup／reset scripts、systemd timer
+docs/                       # 安裝驗證、Demo 部署、前端 API 契約、AI 開發環境、建立第一個管理員等文件
+scripts/                    # 本機 Demo 環境設定輔助腳本
 ```
+
+程式組織有兩種方式：核心功能（認證、管理員與 RBAC、玩家、稽核、營運筆記）採 `routers/` + `services/` 分層，ORM model 與 schema 集中在 `app/models.py`、`app/schemas.py`；資產功能（道具／貨幣目錄、玩家背包／貨幣）採 `domains/` vertical slice，每個 domain 在自己的目錄內放 `models.py`、`router.py`、`schemas.py`、`service.py`，讓資產交易一致性邏輯跟著 domain 走。
 
 ## 快速啟動：開發環境
 
@@ -164,7 +180,7 @@ curl -X POST http://127.0.0.1:8001/api/v1/auth/demo-login \
 
 `account` 可為 `showcase` 或 `viewer`。此 endpoint 只在正確設定的 Demo 環境啟用；一般環境或展示帳號設定不完整時回傳 `404`，超過速率限制時回傳 `429`。前端不需要保存 Demo 密碼。
 
-完整部署、重置與反向代理注意事項請見 [公開作品集 Demo 環境](DEMO_DEPLOYMENT.zh-TW.md)。
+完整部署、重置與反向代理注意事項請見 [公開作品集 Demo 環境](docs/DEMO_DEPLOYMENT.zh-TW.md)。
 
 ## API 概覽
 
@@ -257,20 +273,23 @@ uvicorn app.main:app --reload
 這是作品集與後台設計驗證專案，不是已承載真實玩家流量的 production 遊戲服務。目前刻意不包含：
 
 - 遊戲即時連線、配對、戰鬥或玩家登入服務
-- Refresh token、token revocation list 與一般登入速率限制
+- Refresh token 與 token revocation list
 - 背景工作佇列、快取層、分散式鎖或多實例協調
 - 訪客專屬 tenant／sandbox；公開 Demo 使用共用合成資料並定期重置
 - 完整監控、告警與負載測試報告
 
-Demo 一鍵登入的速率限制目前保存在單一 API process 內；若未來擴展為多實例，應在反向代理或共享儲存層再加一層限制。正式環境也應補上 HTTPS、secret 管理、備份／還原演練、log 集中管理與部署健康檢查。
+一般登入（預設每 IP＋帳號 10 次／60 秒）與 Demo 一鍵登入的速率限制目前保存在單一 API process 內；若未來擴展為多實例，應在反向代理或共享儲存層再加一層限制。公開部署經反向代理時，須把代理的 IP／網段設進 `TRUSTED_PROXY_IPS`，API 才會信任 `X-Forwarded-For` 取得真實訪客 IP；未設定時一律忽略轉發標頭，避免偽造。正式環境也應補上 HTTPS、secret 管理、備份／還原演練、log 集中管理與部署健康檢查。
 
 ## 相關文件
 
-- [公開作品集 Demo 環境](DEMO_DEPLOYMENT.zh-TW.md)
-- [前端 API 契約](FRONTEND_API_CONTRACT.zh-TW.md)
+- [前端 Repository：GameManagementFrontend](https://github.com/legeous113101/GameManagementFrontend)
+- [公開作品集 Demo 環境](docs/DEMO_DEPLOYMENT.zh-TW.md)
+- [前端 API 契約](docs/FRONTEND_API_CONTRACT.zh-TW.md)
 - [建立第一個管理員帳號](docs/CREATE_FIRST_ADMIN.zh-TW.md)
-- [安裝與驗證說明](SETUP_AND_VERIFICATION.zh-TW.md)
+- [安裝與驗證說明](docs/SETUP_AND_VERIFICATION.zh-TW.md)
+- [AI Agent 開發環境操作指南](docs/AI_AGENT_DEV_ENVIRONMENT.zh-TW.md)
+- [公開 Demo 部署 Runbook](deploy/RUNBOOK.zh-TW.md)
 
 ## License
 
-本專案目前未宣告開源授權。未經作者同意，請勿將程式碼用於商業用途。
+本專案採用 [MIT License](LICENSE) 授權。

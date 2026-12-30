@@ -1,0 +1,19 @@
+[Unit]
+Description=Reset public game demo data to baseline
+After=docker.service
+Wants=docker.service
+
+[Service]
+Type=oneshot
+# Adjust these three paths if the checkout is not in
+# /opt/game-demo/FastAPIServer (see deploy/RUNBOOK.zh-TW.md).
+# The user must be able to run docker compose (docker group).
+User=ubuntu
+WorkingDirectory=/opt/game-demo/FastAPIServer
+Environment=GAME_DEMO_DEPLOY_DIR=/opt/game-demo/FastAPIServer
+# Invoke via bash so the unit does not depend on the script's
+# executable bit surviving a fresh clone.
+ExecStart=/bin/bash /opt/game-demo/FastAPIServer/deploy/reset-demo.sh
+
+[Install]
+WantedBy=multi-user.target

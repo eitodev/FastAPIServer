@@ -1,0 +1,120 @@
+# Public deployment override for the shared demo.
+#
+# Usage (from this repository's root, with the frontend repository cloned
+# as a sibling directory -- see deploy/RUNBOOK.zh-TW.md):
+#
+#   docker compose --env-file .env.demo \
+#     -f compose.demo.yaml -f compose.public.yaml up -d --build
+#
+# Requires Docker Compose v2.24 or newer: removing the published ports
+# inherited from compose.demo.yaml relies on the `!override` YAML tag.
+# Without it, Compose merge rules append port lists instead of replacing
+# them, and db/api would stay reachable from the host.
+#
+# Semantics stay APP_ENV=demo / DEMO_MODE=true (inherited from
+# compose.demo.yaml); this is a public demo, not a production switch.
+# The only publicly published ports are the frontend's 80/443.
+
+# Single source of truth for the fixed compose subnet. The api trusts
+# X-Forwarded-For only from this CIDR (the Caddy frontend container).
+# That is safe here because api publishes no host port: the only
+# processes that can connect to api directly are containers on this
+# network (db, api, frontend), and public clients can only reach api
+# through Caddy, which sets the forwarding headers itself.
+# If 172.28.0.0/24 collides with an existing network/route on the host,
+# change this one value; subnet and TRUSTED_PROXY_IPS stay in sync.
+x-demo-network-cidr: &demo-network-cidr 172.28.0.0/24
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  db:
+    restart: unless-stopped
+    # Replace (not append to) the 127.0.0.1:5433 mapping from
+    # compose.demo.yaml: PostgreSQL must not be reachable from outside
+    # the compose network in the public deployment.
+    ports: !override []
+    mem_limit: 512m
+    logging: *default-logging
+    # healthcheck (pg_isready) is inherited from compose.demo.yaml.
+
+  api:
+    restart: unless-stopped
+    # Replace the 127.0.0.1:8001 mapping: public traffic reaches the
+    # API only through the frontend reverse proxy (api:8000).
+    ports: !override []
+    environment:
+      # Overrides the empty TRUSTED_PROXY_IPS in .env.demo (compose
+      # `environment` takes precedence over `env_file`). Only the
+      # immediate proxy on this subnet may supply X-Forwarded-For, so
+      # login rate limiting sees the real visitor IP and visitors
+      # cannot spoof it by connecting to the API directly.
+      TRUSTED_PROXY_IPS: *demo-network-cidr
+    mem_limit: 512m
+    logging: *default-logging
+    # healthcheck (GET /health) and depends_on db are inherited from
+    # compose.demo.yaml.
+
+  frontend:
+    # Sibling checkout layout: FastAPIServer/ and
+    # GameManagementFrontend/ side by side (documented in the runbook).
+    # The frontend image runs Caddy: it serves the SPA, falls back to
+    # index.html for client-side routes, and reverse-proxies /api/*
+    # and /health to api:8000.
+    build:
+      context: ../GameManagementFrontend
+    image: game-management-frontend:public
+    restart: unless-stopped
+    environment:
+      # Public hostname for Caddy automatic HTTPS. Set DOMAIN in
+      # .env.demo (server-only file); fail fast instead of requesting
+      # a certificate for a placeholder name.
+      DOMAIN: ${DOMAIN:?Set DOMAIN in .env.demo to the public hostname}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      # Caddy certificates/keys and runtime config must survive
+      # container recreation, otherwise every redeploy re-issues
+      # certificates and can hit Let's Encrypt rate limits.
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      api:
+        condition: service_healthy
+    mem_limit: 256m
+    logging: *default-logging
+    healthcheck:
+      # Liveness only: any HTTP response from Caddy on :80 (including
+      # the redirect to HTTPS or a host-mismatch response) proves the
+      # server is accepting connections. busybox wget is present in
+      # the Alpine-based Caddy image; -S prints response headers.
+      test:
+        [
+          "CMD-SHELL",
+          "wget -q -S -O /dev/null http://127.0.0.1/ 2>&1 | grep -q 'HTTP/'",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+# Memory budget for a 2 GB host: db 512m + api 512m + frontend 256m
+# = 1280m of container limits, leaving headroom for the OS, Docker
+# daemon and image builds. Limits are ceilings, not reservations.
+
+volumes:
+  caddy_data:
+    name: game-management-demo-caddy-data
+  caddy_config:
+    name: game-management-demo-caddy-config
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: *demo-network-cidr
