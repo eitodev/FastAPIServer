@@ -18,7 +18,7 @@ docker compose version
 ## 2. Clone 並啟動服務
 
 ```powershell
-git clone https://github.com/legeous113101/FastAPIServer.git
+git clone https://github.com/eitodev/FastAPIServer.git
 Set-Location FastAPIServer
 Copy-Item .env.example .env
 ```
