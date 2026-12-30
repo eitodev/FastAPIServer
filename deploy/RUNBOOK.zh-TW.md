@@ -42,8 +42,8 @@
 ```bash
 sudo mkdir -p /opt/game-demo && sudo chown "$USER" /opt/game-demo
 cd /opt/game-demo
-git clone https://github.com/legeous113101/FastAPIServer.git
-git clone https://github.com/legeous113101/GameManagementFrontend.git
+git clone https://github.com/eitodev/FastAPIServer.git
+git clone https://github.com/eitodev/GameManagementFrontend.git
 cd FastAPIServer
 ```
 
