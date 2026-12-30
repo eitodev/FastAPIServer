@@ -18,7 +18,7 @@ from app.exceptions import (
     TransactionCommitError,
 )
 from app.routers import admin_users, audit_logs, auth, permissions, players, roles
-from app.routes import router
+from app.routers.documents import router
 from app.schemas import ErrorResponse
 from app.services.audit_logs import AuditLogWriteError, log_security_failure_safely
 
